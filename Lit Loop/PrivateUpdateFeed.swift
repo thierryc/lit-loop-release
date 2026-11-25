@@ -16,7 +16,7 @@ struct PrivateUpdateFeed: Sendable {
                 guard request.headers[.origin] == nil, request.head.authority?.hasPrefix("127.0.0.1:") == true else {
                     return Response(status: .forbidden)
                 }
-                var fetch = URLRequest(url: URL(string: "https://api.github.com/repos/thierryc/lit-loop/contents/appcast.xml")!)
+                var fetch = URLRequest(url: URL(string: "https://api.github.com/repos/thierryc/lit-loop-release/contents/appcast.xml")!)
                 fetch.setValue("application/vnd.github.raw+json", forHTTPHeaderField: "Accept")
                 fetch.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
                 fetch.cachePolicy = .reloadIgnoringLocalCacheData

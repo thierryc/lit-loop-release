@@ -7,7 +7,7 @@ final class UpdateTests: XCTestCase {
         override class func canInit(with request: URLRequest) -> Bool { true }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
         override func startLoading() {
-            let correct = request.url?.absoluteString == "https://api.github.com/repos/thierryc/lit-loop/contents/appcast.xml"
+            let correct = request.url?.absoluteString == "https://api.github.com/repos/thierryc/lit-loop-release/contents/appcast.xml"
                 && request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture"
                 && request.value(forHTTPHeaderField: "Accept") == "application/vnd.github.raw+json"
             let response = HTTPURLResponse(url: request.url!, statusCode: correct ? 200 : 401, httpVersion: nil, headerFields: nil)!
@@ -36,8 +36,9 @@ final class UpdateTests: XCTestCase {
 
     @MainActor func testGitHubArchiveCredentialIsScopedToReleaseAssets() {
         for (url, authorized) in [
-            ("https://api.github.com/repos/thierryc/lit-loop/releases/assets/123", true),
-            ("https://api.github.com/repos/thierryc/lit-loop/releases/assets/", false),
+            ("https://api.github.com/repos/thierryc/lit-loop-release/releases/assets/123", true),
+            ("https://api.github.com/repos/thierryc/lit-loop-release/releases/assets/", false),
+            ("https://api.github.com/repos/thierryc/lit-loop/releases/assets/123", false),
             ("https://api.github.com/repos/another/repository/releases/assets/123", false),
             ("https://release-assets.githubusercontent.com/github-production-release-asset/123", false)
         ] {

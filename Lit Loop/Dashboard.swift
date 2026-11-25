@@ -104,20 +104,20 @@ private struct AppsView: View {
                 }
                 AppGroup("Companion apps") {
                     VStack(alignment: .leading, spacing: 10) {
-                        LabeledContent("GGUF models") { CompanionButton(app: .llama) }
-                        Divider()
-                        LabeledContent { CompanionButton(app: .ollama) } label: { Label("Ollama models", systemImage: "server.rack") }
+                        LabeledContent("llama.cpp (GGUF)") { CompanionButton(app: .llama) }
                         if runningCompanions.contains(.llama) {
-                            Divider()
                             Toggle("Include llama.cpp models in Codex", isOn: Binding(
-                                get: { state.managesCompanionModels && state.llamaEnabled },
+                                get: { state.llamaSwitchIsOn },
                                 set: { enabled in Task { await state.requestPickerChange(.llama(enabled)) } }
                             ))
                             .toggleStyle(.switch)
                             .disabled(!state.managesCompanionModels || !state.canChangeConnection)
+                        } else {
+                            Text("Run Llama App to show its Codex switch.").font(.callout).foregroundStyle(.secondary)
                         }
+                        Divider()
+                        LabeledContent { CompanionButton(app: .ollama) } label: { Label("Ollama models", systemImage: "server.rack") }
                         if runningCompanions.contains(.ollama) {
-                            Divider()
                             Toggle("Include Ollama models in Codex", isOn: Binding(
                                 get: { state.ollamaSwitchIsOn },
                                 set: { enabled in Task { await state.requestPickerChange(.ollama(enabled)) } }

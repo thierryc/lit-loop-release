@@ -72,7 +72,7 @@ targets:
         CFBundleDisplayName: "$(PRODUCT_NAME)"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
-        SUFeedURL: "https://raw.githubusercontent.com/thierryc/lit-loop/HEAD/appcast.xml"
+        SUFeedURL: "https://raw.githubusercontent.com/thierryc/lit-loop-release/HEAD/appcast.xml"
         SUPublicEDKey: "BK9Da4xJSp3Dhb9kabOsNccHWt/sw1X1Dlkrjhj9JJU="
         SURequireSignedFeed: true
         SUVerifyUpdateBeforeExtraction: true
@@ -87,7 +87,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: studio.litsquare.LitLocalLoop
         PRODUCT_NAME: Lit Loop
         MARKETING_VERSION: "1.2.0"
-        CURRENT_PROJECT_VERSION: "28"
+        CURRENT_PROJECT_VERSION: "29"
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         ENABLE_APP_SANDBOX: NO
         ENABLE_HARDENED_RUNTIME: YES

@@ -32,7 +32,7 @@
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
 	<key>SUFeedURL</key>
-	<string>https://raw.githubusercontent.com/thierryc/lit-loop/HEAD/appcast.xml</string>
+	<string>https://raw.githubusercontent.com/thierryc/lit-loop-release/HEAD/appcast.xml</string>
 	<key>SUPublicEDKey</key>
 	<string>BK9Da4xJSp3Dhb9kabOsNccHWt/sw1X1Dlkrjhj9JJU=</string>
 	<key>SURequireSignedFeed</key>

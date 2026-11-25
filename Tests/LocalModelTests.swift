@@ -971,7 +971,11 @@ extension LocalModelTests {
         }
         let original = try modelIDs()
         let alias = "llama.cpp/" + id
-        await state.requestPickerChange(.llama(true), confirm: { _ in false }, restart: { XCTFail("Cancelled") })
+        await state.requestPickerChange(.llama(true), confirm: { _ in
+            XCTAssertTrue(state.llamaSwitchIsOn)
+            return false
+        }, restart: { XCTFail("Cancelled") })
+        XCTAssertFalse(state.llamaSwitchIsOn)
         XCTAssertEqual(try modelIDs(), original)
         await state.requestPickerChange(.llama(true), confirm: { _ in true }, restart: {})
         XCTAssertTrue(state.llamaEnabled, state.notice ?? "")

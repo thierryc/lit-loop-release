@@ -25,6 +25,8 @@ final class LoopState {
 
     private static let llamaPreference = "integrations.llama.enabled"
     private(set) var llamaEnabled: Bool
+    private var pendingLlamaSelection: Bool?
+    var llamaSwitchIsOn: Bool { pendingLlamaSelection ?? (managesCompanionModels && llamaEnabled) }
     private var llamaCatalog: LlamaServerCatalog?
 
     private func discoverLlamaCatalog() async -> LlamaServerCatalog? {
@@ -1003,6 +1005,7 @@ extension LoopState {
         case let .llama(enabled):
             guard managesCompanionModels, enabled != llamaEnabled else { return }
             action = enabled ? "add llama.cpp models" : "remove llama.cpp models"
+            pendingLlamaSelection = enabled
         case let .connection(enabled):
             guard enabled != linked else { return }
             action = enabled ? "add local models" : "remove local models"
@@ -1013,7 +1016,10 @@ extension LoopState {
             await stop()
             return
         }
-        defer { if case .ollama = change { pendingOllamaSelection = nil } }
+        defer {
+            pendingOllamaSelection = nil
+            pendingLlamaSelection = nil
+        }
         restartingChatGPT = true
         let accepted = confirm(action)
         restartingChatGPT = false

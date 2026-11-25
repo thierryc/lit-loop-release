@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from zipfile import ZipFile
 
-REPO = "thierryc/lit-loop"
+REPO = "thierryc/lit-loop-release"
 ACCOUNT = "studio.litsquare.LitLocalLoop"
 FEED = f"https://raw.githubusercontent.com/{REPO}/HEAD/appcast.xml"
 SPARKLE = "http://www.andymatuschak.org/xml-namespaces/sparkle"

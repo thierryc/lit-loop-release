@@ -7,10 +7,18 @@ xcuserdata/
 # Local signing, recovery, test and release artifacts
 *.p12
 *.p8
+*.pfx
+*.pem
+*.key
+*.keychain-db
 .env
-.env.local
+.env.*
+!.env.example
 *.xcresult/
 *.xcarchive/
+*.app/
+*.dSYM/
+.codex/
 codex-restore.json
 shared-picker-models.json
 Lit-Loop-*.zip

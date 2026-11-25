@@ -69,7 +69,7 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     static func prepareArchive(_ request: NSMutableURLRequest, token: String?) {
         request.setValue(nil, forHTTPHeaderField: "Authorization")
         guard let url = request.url, url.scheme == "https", url.host == "api.github.com",
-              url.port == nil, url.path.range(of: #"^/repos/thierryc/lit-loop/releases/assets/[0-9]+$"#, options: .regularExpression) != nil else { return }
+              url.port == nil, url.path.range(of: #"^/repos/thierryc/lit-loop-release/releases/assets/[0-9]+$"#, options: .regularExpression) != nil else { return }
         request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
         if let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
     }
@@ -80,7 +80,7 @@ private enum UpdateCredential {
     private static let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: "studio.litsquare.LitLocalLoop.github-updates",
-        kSecAttrAccount as String: "thierryc/lit-loop"
+        kSecAttrAccount as String: "thierryc/lit-loop-release"
     ]
 
     static func read() throws -> String? {
@@ -127,7 +127,7 @@ struct UpdateSettings: View {
                 .disabled(!updates.automaticChecks)
             Button("Check for Updates…", action: updates.check).disabled(!updates.canCheck)
             DisclosureGroup("Private GitHub access") {
-                Text("For private releases, use a fine-grained GitHub token with read access to the contents of thierryc/lit-loop.")
+                Text("For private releases, use a fine-grained GitHub token with read access to the contents of thierryc/lit-loop-release.")
                     .font(.callout).foregroundStyle(.secondary)
                 SecureField("Read-only GitHub token", text: $token)
                 HStack {
