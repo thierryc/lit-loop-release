@@ -58,12 +58,14 @@ private struct AppsView: View {
                 AppGroup("Integrations") {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 12) {
-                            Image(systemName: "bubble.left.and.bubble.right")
-                                .font(.system(size: 30)).frame(width: 40, height: 40)
+                            Image(.chatIntegrationLogo)
+                                .resizable().scaledToFit()
+                                .frame(width: 64, height: 64)
+                                .frame(width: 40, height: 40)
                                 .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text("ChatGPT").font(.headline)
-                                Text("Use available local models on demand in Codex.")
+                                Text(CodexIntegration.displayName).font(.headline)
+                                Text(CodexIntegration.integrationDescription)
                                     .font(.callout).foregroundStyle(.secondary)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -246,9 +248,16 @@ private struct ModelsView: View {
                     }, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
                 }
                 .fixedSize()
-                if !state.linked && state.hasChatModels {
-                    Text("To use these models on demand in Codex, connect ChatGPT in Apps.")
-                        .font(.callout).foregroundStyle(.secondary)
+                if state.hasChatModels {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if !state.linked {
+                            Text("Connect ChatGPT in Apps to use local chat models in Codex.")
+                        }
+                        Text("Codex loads the model you choose when you send a prompt. To connect another app directly, open the model’s three-dot menu and choose **Start Server**.")
+                    }
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 installedModels
             } else {
@@ -256,7 +265,7 @@ private struct ModelsView: View {
                     sheet = .details(state.mlxModels.first { $0.catalogID == catalog.id }, catalog)
                 }
             }
-            HuggingFaceDownloadActions(state: state)
+            HuggingFaceDownloadButton(state: state)
         }
         .padding(24)
         .toolbar {
@@ -301,6 +310,7 @@ private struct ModelsView: View {
                         if NativeModel.supportsMLX { Button("Browse Downloads") { tab = .discover } }
                     }
                 }
+                HuggingFaceBrowseLink()
             }
             .padding(1)
         }
@@ -308,6 +318,7 @@ private struct ModelsView: View {
 
     private func modelRow(_ model: LocalModel?) -> some View {
         let selected = (model?.id ?? LoopState.systemID) == state.selectedID
+        let isServerActive = selected && state.phase != .stopped
         let title = model?.libraryName ?? "Apple Intelligence"
         let available = model.map { state.modelAvailability[$0.id] == true } ?? (state.systemUnavailable == nil)
         return HStack(alignment: .center, spacing: 12) {
@@ -346,23 +357,24 @@ private struct ModelsView: View {
             if let model, model.kind.usesExternalRuntime {
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(model.filesToReveal) }
                     .disabled(!available)
-            } else if selected && state.phase != .stopped {
+            } else if isServerActive {
                 if [.starting, .stopping].contains(state.phase) { ProgressView().controlSize(.small) }
                 if state.phase == .running && (model?.kind == .audio || (model == nil && NativeModel.systemSupportsSpeech)) {
                     Button("Transcribe File…", action: chooseRecording)
                 }
                 Button("Stop Server") { Task { await state.requestPickerChange(.stopModel) } }
                     .disabled(state.phase == .stopping || state.integrating || state.connectionStage != nil)
-            } else {
-                Button("Start Server") {
-                    select(model)
-                    if (model?.id ?? LoopState.systemID) == state.selectedID { state.start() }
-                }
-                .help("Start the standalone model endpoint")
-                .disabled(!available || !state.canEditLaunchSettings || state.connectionStage != nil || state.downloadingID != nil)
             }
             Menu {
                 if model?.kind.usesExternalRuntime != true {
+                    if !isServerActive {
+                        Button("Start Server") {
+                            select(model)
+                            if (model?.id ?? LoopState.systemID) == state.selectedID { state.start() }
+                        }
+                        .help("Start a standalone server for direct API requests. Codex loads chat models automatically.")
+                        .disabled(!available || !state.canEditLaunchSettings || state.connectionStage != nil || state.downloadingID != nil)
+                    }
                     Button("Select Model") { select(model) }
                         .disabled(selected || !available || !state.canEditLaunchSettings || state.connectionStage != nil || state.downloadingID != nil)
                 }

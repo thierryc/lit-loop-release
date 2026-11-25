@@ -39,6 +39,13 @@ struct SettingsView: View {
                         .disabled(state.downloadingID != nil)
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([state.modelDirectory]) }
                         .disabled(revealableDirectory != state.modelDirectory || state.modelDirectoryIssue != nil)
+                    if state.canRestoreDefaultModelDirectory {
+                        Button("Restore Default Folder") {
+                            do { try state.setModelDirectory(state.defaultModelDirectory) }
+                            catch { state.notice = error.localizedDescription }
+                        }
+                        .disabled(state.downloadingID != nil)
+                    }
                 }
                 if let issue = state.modelDirectoryIssue {
                     HStack {

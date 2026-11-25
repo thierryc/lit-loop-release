@@ -126,6 +126,9 @@ final class LoopState {
     let defaultModelDirectory: URL
     private(set) var modelDirectory = ModelDownloads.root
     private(set) var modelDirectoryIssue: String?
+    var canRestoreDefaultModelDirectory: Bool {
+        modelDirectoryIssue != nil || modelDirectory.standardizedFileURL != defaultModelDirectory.standardizedFileURL
+    }
     private var volumes: ModelVolumeSnapshot?
     var modelDirectoryIssueTitle: String {
         if let selected = folderSelection?.active, volumes?.isDisconnected(selected.url, volumeID: selected.volume) == true {
@@ -213,7 +216,7 @@ final class LoopState {
             do {
                 let selection = try JSONDecoder().decode(ModelDirectorySelection.self, from: data)
                 folderSelection = selection
-                modelDirectory = selection.active.url
+                modelDirectory = selection.active?.url ?? defaultModelDirectory
             } catch { directorySettingsUnreadable = true }
         }
         hiddenModelReferences = Set(defaults.stringArray(forKey: "models.hiddenReferences") ?? [])
@@ -392,14 +395,16 @@ final class LoopState {
 
     func setModelDirectory(_ folder: URL) throws {
         guard downloadingID == nil else { throw LoopError("Finish or cancel the download before changing folders.") }
-        let location = try ModelDirectory(folder)
+        let useDefault = folder.resolvingSymlinksInPath().standardizedFileURL == defaultModelDirectory.resolvingSymlinksInPath().standardizedFileURL
+        let location = useDefault ? nil : try ModelDirectory(folder)
+        let destination = location?.url ?? defaultModelDirectory
         let previous = (folderSelection?.previous ?? []) + [folderSelection?.active].compactMap { $0 }
-        let unique = previous.filter { (try? $0.resolve()) != location.url && $0.url != location.url }
+        let unique = previous.filter { $0.url != destination && (useDefault || (try? $0.resolve()) != destination) }
         let selection = ModelDirectorySelection(active: location, previous: unique)
         defaults.set(try JSONEncoder().encode(selection), forKey: "models.directory")
         folderSelection = selection
         directorySettingsUnreadable = false
-        modelDirectory = location.url
+        modelDirectory = destination
         modelDirectoryIssue = nil
         discoveryRevision += 1
         let ticket = discoveryRevision
@@ -418,8 +423,8 @@ final class LoopState {
 
     private nonisolated static func resolvedRoot(_ selection: ModelDirectorySelection?, unreadable: Bool, defaultRoot: URL) -> URL? {
         guard !unreadable else { return nil }
-        guard let selection else { return defaultRoot }
-        return try? selection.active.resolve()
+        guard let active = selection?.active else { return defaultRoot }
+        return try? active.resolve()
     }
 
     private func updateDirectoryStatus(_ folder: URL?) {

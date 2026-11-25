@@ -1,14 +1,12 @@
 # GitHub updates
 
-Lit Loop checks for updates daily through Sparkle. Use **Settings → Software updates** to check immediately, change the schedule preference, or enable automatic installation. The app menu also includes **Check for Updates…**. Each update needs a higher integer build number. Sparkle verifies the signed feed and the Ed25519 signature of the archive.
+By default, Lit Loop checks daily for updates through Sparkle and downloads and installs them automatically. Use **Settings → Software updates** to turn off automatic installation, change automatic checks, or check immediately. The app menu also includes **Check for Updates…**. Each update needs a higher integer build number. Sparkle verifies the signed feed and the Ed25519 signature of the archive.
 
-## Private testing
+## Update availability
 
-Give testers read access to `thierryc/lit-loop-release`. Under **Private GitHub access**, each tester can save a fine-grained GitHub token limited to this repository with **Contents → Read-only**. The token lives in that user’s Keychain. The app reads the signed feed through the GitHub Contents API and downloads the ZIP from the GitHub Releases API. The signed feed is served to Sparkle on a random loopback port because GitHub and Sparkle request different XML media types.
+The updater reads the signed feed from the default branch of `thierryc/lit-loop-release` and downloads release archives from GitHub. Both must be publicly accessible. While the repository is private, testers can download a release they have access to from GitHub and install it manually. Build 28 and earlier point to the previous repository and also need a manual upgrade.
 
-Build 28 and earlier check the previous repository. Install a build targeting the new repository manually once, then configure a token for the new repository if private update access is needed.
-
-After the repository becomes public, testers can remove their token. New installations use the public raw feed without credentials. Both paths follow the repository’s default branch.
+If you saved a token in an earlier build, you can remove the `studio.litsquare.LitLocalLoop.github-updates` item from Keychain Access. The current updater uses anonymous requests.
 
 ## Publish an update
 
@@ -36,3 +34,40 @@ python3 Support/update_release.py --tools "$tools" pack --public "/path/to/Lit L
 ```
 
 The public check validates the staple, Gatekeeper assessment and bundled MIT and dependency notices before it writes a ZIP. Upload that final ZIP and sign the feed for its actual GitHub asset ID. Changing the ZIP after signing invalidates the feed’s archive signature. Keep private credentials in Keychain. [Release review](release-readiness.md) · [Apple’s notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+
+## Set up a local notarization profile
+
+A profile is a name for credentials in the maintainer’s macOS Keychain. Sign in to your Apple Account and generate an app-specific password in **Sign-In and Security → App-Specific Passwords**. In Terminal, substitute your developer account email and team ID. Paste the app-specific password only when Terminal prompts for it.
+
+```sh
+xcrun notarytool store-credentials "LitLoop-notary" --apple-id "YOUR_APPLE_ID_EMAIL" --team-id "YOUR_TEAM_ID"
+xcrun notarytool history --keychain-profile "LitLoop-notary"
+```
+
+The first command validates the credentials and saves them locally. The second checks access without submitting software. A release operator on the same Mac needs only the profile name. [Apple’s app-specific password instructions](https://support.apple.com/en-us/102654)
+
+## Drag-to-Applications installer
+
+The DMG is the download for a first installation. When it opens in Finder, drag **Lit Loop** along the arrow to **Applications**, eject the disk image, and open Lit Loop from Applications. The updater uses the separately signed ZIP.
+
+Build the installer on macOS with Xcode and a Developer ID export. Set `tools` to Sparkle’s pinned bin directory as above. Install the packaging dependencies in a virtual environment. The installer artwork is rendered at standard and Retina resolution during packaging.
+
+```sh
+python3 -m venv .build/dmg-tools
+.build/dmg-tools/bin/python -m pip install dmgbuild==1.6.7 ds_store==1.3.4 mac_alias==2.2.4
+.build/dmg-tools/bin/python Support/update_release.py --tools "$tools" dmg "/path/to/Lit Loop.app" .build/distribution
+```
+
+The command checks the app’s staple and Gatekeeper assessment, verifies the Finder layout and embedded app on a read-only mount, then signs the image. For a local trial before notarization, add `--rehearsal` after `dmg`. Trial filenames end in `-rehearsal.dmg`.
+
+For the official image, pass the signed DMG to Apple. After the submission reports **Accepted**, staple and check the exact file before uploading it.
+
+```sh
+xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait
+xcrun stapler staple "$DMG"
+xcrun stapler validate "$DMG"
+spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG"
+shasum -a 256 "$DMG"
+```
+
+Use a neutral path for the release checkout and derived data, including SwiftPM checkouts and the nested audio project’s build directory. Some dependencies embed absolute compiler input paths. Inspect the exported Mach-O binaries for personal paths before submitting them.

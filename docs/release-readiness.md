@@ -1,10 +1,10 @@
 # Public release review
 
-**Decision on 24 November 2026: keep the repository private.** Build 27 was a private beta. The clean repository starts with the build 28 candidate and an empty signed update feed. The following findings distinguish the work needed to expose source history from the work needed to distribute a Mac app.
+**25 November 2026 — keep the repository private and hold the first official release.** Build 27 was a private beta. The clean repository starts with the build 28 candidate and an empty signed update feed. The following findings distinguish the work needed to expose source history from the work needed to distribute a Mac app.
 
 | Area | Finding | Evidence needed to close |
 | --- | --- | --- |
-| Source and artwork | The owner selected MIT for Lit Loop’s original code and documentation. Third-party logo sets have been removed. The Lit Loop icon’s exact identifier lacks a registry entry. | Owner confirms contributors’ rights and applicable binary terms, and records the rights and attribution for the retained Lit Loop icon and tile. See the [rights review](rights.md) and [asset inventory](brand-symbols.md). |
+| Source and artwork | The owner selected MIT for Lit Loop’s original code and documentation. The old third-party logo collection was removed. The integration uses one OpenAI Blossom from the official kit. The Lit Loop icon’s exact identifier lacks a registry entry. | Confirm contributors’ rights, the permitted OpenAI mark use and the provenance of the retained Lit Loop icon and tile. See the [rights review](rights.md) and [asset inventory](brand-symbols.md). |
 | Repository visibility | The clean baseline uses native symbols and keeps the Lit Loop icon. Build 27 has been withdrawn. | Verify visible refs, releases, attachments and support contacts before publication. Existing external copies require separate handling. |
 | Apple and OpenAI integration | The bridge offers tool calling, optional network serving, and cloud forwarding through an authenticated desktop endpoint. Provider permission and acceptable-use review remain open. | Review the accepted agreements for the intended users and countries, evaluate guardrails and human oversight in the actual exposed paths, and obtain clarification or narrow the feature if necessary. Document the decision separately from user-facing disclaimers. |
 | Model terms | Qwen VL 3B’s upstream license is a research license. Catalog downloads and commercial redistribution require model-specific review. | Verify conversion **and** base-model terms for all seven catalog entries at the pinned revisions. Retain required attribution and license texts with any future redistributed weights. See the [model inventory](privacy-and-models.md). |
@@ -12,6 +12,12 @@
 | Dependency notices | Build 27 included zstd and speech-runtime notices but no combined inventory. The candidate includes notices collected from the main app and helper lockfiles. | Reproduce the notice file from the release revisions, review embedded and vendored components with file-level terms, and inspect the final archive. Check package resources such as bundled tokenizers, binary frameworks and privacy manifests independently. |
 | Patent and name clearance | Source and binary review do not establish patentability, freedom to operate, or ownership of the Lit Loop name. | If relevant, decide on filing before disclosure. Ask counsel about claims, territories, name clearance and license compatibility. Keep the legal opinion and unpublished invention material private. |
 | User support | Codex settings, model-server tokens and histories can contain sensitive information. | Provide a working private security contact or enable and test GitHub private reporting. Verify support, privacy and applicable consumer terms for the planned distribution. [Reporting instructions](../SECURITY.md) |
+
+## Build 30 installer verification
+
+The 1.2.0 (30) rehearsal used a Developer ID export from a neutral checkout and derived-data directory. All nine nested Mach-O signatures verified. The signed export contained zero occurrences of the builder’s home path. The disk image mounted read-only with Lit Loop on the left and an Applications shortcut on the right. Its standard and Retina background rendered identically under Aqua and Dark Aqua. Finder copied the app to an isolated Applications folder with matching bundle contents and signature.
+
+Apple acceptance, stapling and a quarantined clean-Mac first launch are outstanding. Gatekeeper classified both rehearsal artifacts as **Unnotarized Developer ID**. The official DMG and public ZIP packaging commands both refused the unstapled app. The pinned Qwen vision test is deferred pending review of the upstream model terms. [Packaging and notarization](updates.md)
 
 ## Build 28 candidate verification
 

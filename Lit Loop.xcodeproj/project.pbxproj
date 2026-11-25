@@ -23,7 +23,6 @@
 		2BBE390DF95344D8E094837A /* RecommendedModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8244BE40A79E1E6FDB6E8D9A /* RecommendedModels.swift */; };
 		2F63A537E7D632B41FF3F6FD /* StorageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BCD319288BAE13FCEE0A7BA /* StorageView.swift */; };
 		36B98DED75085A385419CECB /* CompanionApps.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3ACE55C0D0CEB7DB000BDA71 /* CompanionApps.swift */; };
-		4B09C18F89BE5BCF1725578B /* PrivateUpdateFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 222D1C720F015584AB0C1637 /* PrivateUpdateFeed.swift */; };
 		4C0541F7B463FC629B5A0705 /* ModelCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6951E176CC67ABA137C428E4 /* ModelCatalog.swift */; };
 		4C09AB1FF31521429D074D57 /* Hummingbird in Frameworks */ = {isa = PBXBuildFile; productRef = D7B1C4A0C96BC496B42A545B /* Hummingbird */; };
 		4D2FADB65760BCDC935722C4 /* ModelLibraryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EF199C5637429C2FB3269D5 /* ModelLibraryTests.swift */; };
@@ -72,7 +71,6 @@
 		056795A9C28A859E756A60F7 /* ModelRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelRuntime.swift; sourceTree = "<group>"; };
 		08B36FEE0BC8652E42997428 /* LICENSE */ = {isa = PBXFileReference; path = LICENSE; sourceTree = "<group>"; };
 		14671BD9C9BD494FDE6B429F /* SpeechWorker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechWorker.swift; sourceTree = "<group>"; };
-		222D1C720F015584AB0C1637 /* PrivateUpdateFeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivateUpdateFeed.swift; sourceTree = "<group>"; };
 		28446B4542619AF5C67B9BB8 /* Lit Loop.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Lit Loop.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		2DB925036B048B720F54C04C /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		2F30814E3C5BE56990F02ECB /* AppleSpeech.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleSpeech.swift; sourceTree = "<group>"; };
@@ -192,7 +190,6 @@
 				056795A9C28A859E756A60F7 /* ModelRuntime.swift */,
 				D9CE5C310DE2F1E31AB571E7 /* NativeModel.swift */,
 				EDF085E8D487542E7804D5F8 /* NativeResponses.swift */,
-				222D1C720F015584AB0C1637 /* PrivateUpdateFeed.swift */,
 				8244BE40A79E1E6FDB6E8D9A /* RecommendedModels.swift */,
 				6D307206CF0D91BD7155F06E /* RuntimeCommand.swift */,
 				2DB925036B048B720F54C04C /* SettingsView.swift */,
@@ -384,7 +381,6 @@
 				EF90CEFB2A7842503A83D66D /* ModelRuntime.swift in Sources */,
 				069C7060FB229B50832CC64D /* NativeModel.swift in Sources */,
 				0A2464A6661E12B60AA2A565 /* NativeResponses.swift in Sources */,
-				4B09C18F89BE5BCF1725578B /* PrivateUpdateFeed.swift in Sources */,
 				2BBE390DF95344D8E094837A /* RecommendedModels.swift in Sources */,
 				B4870AF3EF502C497AD97290 /* RuntimeCommand.swift in Sources */,
 				A41B2FCD74AB9C5BF8448DF6 /* SettingsView.swift in Sources */,
@@ -412,7 +408,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 29;
+				CURRENT_PROJECT_VERSION = 30;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = NO;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -435,7 +431,7 @@
 				CODE_SIGN_IDENTITY = "Developer ID Application";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 29;
+				CURRENT_PROJECT_VERSION = 30;
 				DEVELOPMENT_TEAM = N9U29A4T8J;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;

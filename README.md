@@ -2,9 +2,13 @@
 
 Lit Loop installs and serves Apple MLX models on your Mac. Use **Models** to choose and run a model, **Apps** to connect a client, and **Settings** to manage storage and the server. Closing the window leaves the app in the menu bar. Quit to stop the server.
 
+## Install from a disk image
+
+Open the Lit Loop DMG in Finder. Drag **Lit Loop** to the **Applications** folder on the right, eject the disk image, then open Lit Loop from Applications.
+
 ## Models
 
-Under **Models → Discover**, filter by **Text**, **Coding**, **Vision**, **Audio**, **EmbedModel**, or **Decision Model**. Each entry links to its Hugging Face model card. Select **Download** to install an entry that fits your Mac. Lit Loop verifies the files against a pinned model revision before adding the model to **Installed**. Use **Import Folder…** for an existing supported model. Choose **Start Server** for a model with a bundled runtime to open its standalone server. Its first inference request loads the model.
+Under **Models → Discover**, filter by **Text**, **Coding**, **Vision**, **Audio**, **EmbedModel**, or **Decision Model**. Each entry links to its Hugging Face model card. Select **Download** to install an entry that fits your Mac. Lit Loop verifies the files against a pinned model revision before adding the model to **Installed**. Use **Import Folder…** for an existing supported model. To serve a model with a bundled runtime, open its three-dot menu in **Models → Installed** and choose **Start Server**. Its first inference request loads the model.
 
 | Model | Capability |
 | --- | --- |
@@ -19,7 +23,7 @@ Downloadable models require Apple silicon and macOS 27 or later. Lit Loop runs W
 
 ### Choose a models folder
 
-Open **Settings → Models → Choose Folder…**. The existing library defaults to `~/Library/Application Support/Lit Local Loop/Models`. Choosing another folder directs future downloads there and indexes supported existing models, including Hugging Face snapshots. Existing library entries keep their locations. Use **Refresh Library** (⌘R) to rescan the folder. If an external drive is unavailable, reconnect it and click **Retry**, or choose another folder.
+Open **Settings → Models → Choose Folder…**. The existing library defaults to `~/Library/Application Support/Lit Local Loop/Models`. Choosing another folder directs future downloads there and indexes supported existing models, including Hugging Face snapshots. Choose **Restore Default Folder** to send future downloads back to the original folder. Existing library entries keep their locations. Use **Refresh Library** (⌘R) to rescan the folder. If an external drive is unavailable, reconnect it and click **Retry**, or choose another folder.
 
 Catalog downloads in a custom folder live in a dedicated `.lit-local-loop` subdirectory. **Move to Trash** asks for confirmation before removing an app-managed model. **Remove from Library** forgets an imported model and keeps its files on disk. **Manage Storage…** also shows interrupted downloads and legacy GGUF files. For a legacy GGUF model, use **Copy Llama Preset** and add it to Llama App’s `~/.config/llama/models.user.ini`. [Llama App model settings](https://github.com/ggml-org/Llama-macOS#custom-model-settings)
 

@@ -4,6 +4,8 @@ import Foundation
 struct CodexIntegration: Sendable {
     static let provider = "lit-local-loop"
     static let bundleIdentifier = "com.openai.codex"
+    static let displayName = "ChatGPT"
+    static let integrationDescription = "Use available local models on demand in Codex."
     private static let providerPath = "model_providers." + provider
     private let support: URL
     private let codexHome: URL?

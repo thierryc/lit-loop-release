@@ -2,24 +2,38 @@ import SwiftUI
 
 struct HuggingFaceDownloadActions: View {
     let state: LoopState
-    @State private var showingDownload = false
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 16) { actions }
             VStack(alignment: .leading, spacing: 8) { actions }
         }
-        .sheet(isPresented: $showingDownload) { HuggingFaceDownloadView(state: state) }
     }
 
     @ViewBuilder private var actions: some View {
+        HuggingFaceBrowseLink()
+        HuggingFaceDownloadButton(state: state)
+    }
+}
+
+struct HuggingFaceBrowseLink: View {
+    var body: some View {
         Link(destination: HuggingFaceModelLink.browseURL) {
             Label("Browse MLX models on Hugging Face", systemImage: "link")
         }
+    }
+}
+
+struct HuggingFaceDownloadButton: View {
+    let state: LoopState
+    @State private var showingDownload = false
+
+    var body: some View {
         Button(state.linkedDownload.map { state.downloadingID == $0.id } == true ? "View Download…" : "Download from Link…") {
             showingDownload = true
         }
         .disabled(!NativeModel.supportsMLX)
+        .sheet(isPresented: $showingDownload) { HuggingFaceDownloadView(state: state) }
     }
 }
 

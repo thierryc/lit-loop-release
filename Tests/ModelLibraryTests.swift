@@ -243,6 +243,45 @@ final class ModelLibraryTests: XCTestCase {
         XCTAssertEqual(restored.mlxModels.map(\.alias), [speech.alias])
     }
 
+    func testRestoreDefaultModelDirectoryPreservesLibraryAcrossLaunches() async throws {
+        let root = try folder(FileManager.default.temporaryDirectory, UUID().uuidString)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let defaultFolder = root.appending(path: "Default/Models", directoryHint: .isDirectory)
+        let custom = try folder(root, "Custom")
+        let imported = try folder(custom, "My Model")
+        try fixture(imported)
+        func launch() -> LoopState {
+            LoopState(defaults: defaults, integration: .init(support: root.appending(path: "support"), codexHome: root),
+                      defaultModelDirectory: defaultFolder)
+        }
+        let state = launch()
+        XCTAssertFalse(state.canRestoreDefaultModelDirectory)
+        try state.setModelDirectory(custom)
+        await state.refreshModelLibrary()
+        XCTAssertTrue(state.canRestoreDefaultModelDirectory)
+        let id = try XCTUnwrap(state.models.first?.id)
+
+        try state.setModelDirectory(state.defaultModelDirectory)
+        XCTAssertEqual(state.modelDirectory, defaultFolder)
+        XCTAssertFalse(state.canRestoreDefaultModelDirectory)
+        await state.refreshModelLibrary()
+        let relaunched = launch()
+        await relaunched.refreshModelLibrary()
+        XCTAssertEqual(relaunched.modelDirectory, defaultFolder)
+        XCTAssertFalse(relaunched.canRestoreDefaultModelDirectory)
+        XCTAssertNil(relaunched.modelDirectoryIssue)
+        XCTAssertTrue(relaunched.managedModelRoots.map { $0.resolvingSymlinksInPath() }
+            .contains(ModelDirectory.managedRoot(in: custom, defaultRoot: defaultFolder).resolvingSymlinksInPath()))
+        let saved = try XCTUnwrap(relaunched.models.first { $0.id == id })
+        XCTAssertEqual(saved.file.resolvingSymlinksInPath(), imported.resolvingSymlinksInPath())
+        XCTAssertTrue(saved.isAvailable)
+    }
+
     func testUnavailableFolderCannotBecomeAnEmptyReplacement() async throws {
         let root = try folder(FileManager.default.temporaryDirectory, UUID().uuidString)
         let defaultsID = UUID().uuidString
@@ -252,7 +291,9 @@ final class ModelLibraryTests: XCTestCase {
             try? FileManager.default.removeItem(at: root)
         }
         let first = try folder(root, "External")
-        let state = LoopState(defaults: defaults, integration: .init(support: root.appending(path: "support"), codexHome: root))
+        let defaultFolder = root.appending(path: "Default", directoryHint: .isDirectory)
+        let state = LoopState(defaults: defaults, integration: .init(support: root.appending(path: "support"), codexHome: root),
+                              defaultModelDirectory: defaultFolder)
         try state.setModelDirectory(first)
         await state.refreshModelLibrary()
         try FileManager.default.removeItem(at: first)
@@ -260,6 +301,12 @@ final class ModelLibraryTests: XCTestCase {
         XCTAssertNotNil(state.modelDirectoryIssue)
         XCTAssertFalse(FileManager.default.fileExists(atPath: first.path))
         XCTAssertFalse(state.mayInstall(try XCTUnwrap(CatalogModel.all.first)))
+        XCTAssertTrue(state.canRestoreDefaultModelDirectory)
+        try state.setModelDirectory(defaultFolder)
+        XCTAssertFalse(state.canRestoreDefaultModelDirectory)
+        XCTAssertEqual(state.modelDirectory, defaultFolder)
+        XCTAssertNil(state.modelDirectoryIssue)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: first.path))
         let replacement = try folder(root, "Replacement")
         try state.setModelDirectory(replacement)
         await state.refreshModelLibrary()

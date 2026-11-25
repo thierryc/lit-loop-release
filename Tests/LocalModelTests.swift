@@ -518,7 +518,7 @@ final class LocalModelTests: XCTestCase {
         XCTAssertFalse(state.ollamaEnabled)
         let controller = MenuBarController(state: state, navigation: WindowNavigation(defaults: defaults),
                                            defaults: defaults, openMainWindow: {})
-        let codex = try XCTUnwrap(controller.menu.item(withTitle: "Codex"))
+        let codex = try XCTUnwrap(controller.menu.item(withTitle: "ChatGPT"))
         XCTAssertEqual(codex.state, state.linked ? .on : .off)
         for title in ["Ollama", "llama.cpp", "Claude"] {
             XCTAssertNil(controller.menu.item(withTitle: title))
@@ -927,9 +927,8 @@ final class LocalModelTests: XCTestCase {
         XCTAssertEqual(state.phase, .running)
         do {
             try await state.testTools()
-            print("Codex completed the live tool check.")
         } catch {
-            print("Codex check unavailable: \(error.localizedDescription)")
+            XCTFail("Live Codex tool check failed: \(error.localizedDescription)")
         }
         await state.stop()
         XCTAssertEqual(state.phase, .stopped)

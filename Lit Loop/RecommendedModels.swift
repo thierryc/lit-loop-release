@@ -30,6 +30,7 @@ struct RecommendedModels: View {
                         .padding(.horizontal, 12)
                         .background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 12))
                     }
+                    HuggingFaceBrowseLink()
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }

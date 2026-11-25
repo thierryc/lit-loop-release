@@ -82,7 +82,7 @@ final class LoopAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard !testHost else { return }
-        Task { await AppUpdates.shared.start() }
+        AppUpdates.shared.start()
         state.startCatalogMonitor()
         Task { await state.refreshModelLibrary() }
         let center = NSWorkspace.shared.notificationCenter
