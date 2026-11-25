@@ -1,0 +1,39 @@
+# Data flows, model limits and acceptable use
+
+Lit Loop is an independent macOS application. Apple, OpenAI, Ollama, Hugging Face and the model authors supply separate products and services. Product names identify compatibility. Generated answers and proposed tool calls can be wrong. Inspect commands and file changes, retain the client’s approval controls, and verify important results before relying on them.
+
+## Where a request goes
+
+| Action | Destination and data |
+| --- | --- |
+| Select Apple Intelligence or a supported MLX chat model | Lit Loop processes the model request on the Mac. Apple manages system model and speech assets. Local inference alone does not govern the rest of a Codex session. Its tools, connectors or subprocesses can send their own requests. |
+| Select an OpenAI model in the shared picker | The loopback router handles the request, then forwards its body and applicable client authentication headers to the OpenAI endpoint for the signed-in account. The client’s normal provider terms, usage limits and charges apply. |
+| Select an Ollama or llama.cpp model | Lit Loop sends the request to the selected companion’s local endpoint. The companion controls its own storage, inference and downstream connections. Local routes omit the client’s OpenAI authorization header. |
+| Browse or download a model | Hugging Face and its download infrastructure receive the repository or file request and ordinary connection metadata. Lit Loop checks downloaded files against sizes and hashes. Imported folders and separately run loaders require independent trust. |
+| Check for software updates | GitHub and its delivery infrastructure receive feed and archive requests. Private-release access uses an optional read-only credential stored in Keychain. Disable automatic checks in Settings to control when these requests occur. |
+| Enable network serving | The standalone server uses a bearer token. LAN traffic uses HTTP, so prompts, results and the token can be observed on the network. Use the default loopback setting for same-Mac clients, or restrict access to trusted tailnet peers. In LAN mode the listener binds to all IPv4 interfaces, so the addresses advertised in Settings do not restrict which interface can accept connections. Keep the copied access token and pasteboard contents private. |
+
+Codex and companion apps control their own histories, logs, account data and retention. Lit Loop keeps preferences, model files and a recovery record locally. Audio transcription can stage a temporary local file. When reporting an issue, redact prompts, transcripts, tool results, local paths, route URLs and credentials. For removal, disconnect Codex first, then use the app’s storage controls to distinguish downloaded models from imported folders. [Codex recovery](codex-recovery.md)
+
+## Apple Intelligence and token limits
+
+Apple’s terms apply when you use Apple Intelligence through Lit Loop, including from Codex. For guidance on permitted use, usage limits and availability, consult Apple’s current [Apple Intelligence Usage Terms](https://support.apple.com/en-us/148587).
+
+Apple documents a **4,096-token session context** for its default on-device model. In Lit Loop, **Models → Installed → Apple Intelligence → ⓘ** shows the capacity reported by the installed framework. Instructions, previous turns, tool definitions, tool results, the current prompt and the generated reply all use that window. For example, 3,500 tokens already in a 4,096-token window leave at most 596 for everything else. This is a per-session capacity. Lit Loop offers no daily token allowance or guarantee of a particular response length, throughput or availability. Hardware, OS, language, enabled features and model readiness matter. [Apple’s context-window guide](https://developer.apple.com/documentation/foundationmodels/managing-the-context-window)
+
+If Codex reports `context_length_exceeded`, start a fresh chat, shorten the instructions or history, disable unused tools, or ask for a shorter reply. A large default tool profile can exhaust the window before the user’s question. Lit Loop uses the framework’s token count where available and surfaces model errors. Downloaded MLX chat models use their own limit, capped by the current Lit Loop runtime at 8,192 tokens. Other backends have their own limits.
+
+Use the Apple model in accordance with Apple’s Foundation Models acceptable-use requirements. Keep human review for decisions affecting people’s rights and for actions taken by coding tools. Apple’s developer agreement also restricts using Apple-model outputs to train or improve other AI models. A model refusal should be shown to the caller. A token-limit notice, access token or model disclaimer does not supply permission for a restricted use. [Apple’s acceptable-use requirements](https://developer.apple.com/support/terms/acceptable-use-requirements-for-the-foundation-models-framework/) · [Apple Developer Program License Agreement](https://developer.apple.com/support/terms/apple-developer-program-license-agreement/)
+
+## Downloaded models
+
+The release archive contains runtime code. Weights are obtained separately. Check the pinned model card, its upstream license, and terms for your intended use before downloading, fine-tuning, serving or redistributing weights. A conversion to MLX or an ungated download does not change the upstream grant.
+
+| Catalog entry | License evidence checked for build 27 |
+| --- | --- |
+| Qwen2.5 0.5B, 1.5B and Coder 1.5B Instruct | The pinned MLX cards identify Apache-2.0 and link to their respective Qwen upstream licenses. |
+| Qwen2.5 VL 3B Instruct | The conversion points to the **Qwen Research License Agreement**. Review the restrictions and obtain any required authorization before commercial use. [Upstream license](https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct/blob/main/LICENSE) |
+| Whisper tiny | The pinned Hugging Face card reports Apache-2.0. The bundled speech runtime has separate software notices. |
+| EmbeddingGemma 2 BF16 and Clef Flash 4-bit | Both conversion cards report Apache-2.0. Verify the base-model terms as well. Clef’s download includes a Python loader. Inspect that code before executing it in another runtime. |
+
+The catalog pins the repositories and revisions below each entry’s definition. Follow the revision-specific model card in Model Details. Models imported from a folder or a pasted link can have different licenses. [Catalog and pinned revisions](../Lit%20Loop/ModelCatalog.swift) · [Bundled dependency notices](../Lit%20Loop/ThirdPartyNotices.txt)

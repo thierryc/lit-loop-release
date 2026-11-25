@@ -1,0 +1,61 @@
+{
+  "fill" : {
+    "solid" : "extended-srgb:0.36000,0.31000,0.82000,1.00000"
+  },
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "blend-mode-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : "normal"
+            }
+          ],
+          "glass" : false,
+          "image-name" : "litsquare.loop.lit.svg",
+          "name" : "litsquare.loop.lit",
+          "position" : {
+            "scale" : 1,
+            "translation-in-points" : [
+              0,
+              -45
+            ]
+          }
+        }
+      ],
+      "name" : "litsquare.loop.lit",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0
+      },
+      "specular" : false,
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0
+      }
+    },
+    {
+      "layers" : [
+        {
+          "glass" : false,
+          "image-name" : "Violet.png",
+          "name" : "Violet background"
+        }
+      ],
+      "name" : "Violet background",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0
+      },
+      "specular" : false,
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : "shared"
+  }
+}

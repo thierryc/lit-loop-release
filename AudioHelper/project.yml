@@ -1,0 +1,31 @@
+name: LitTranscriber
+options:
+  deploymentTarget:
+    macOS: "15.0"
+packages:
+  mlx-audio-swift:
+    url: https://github.com/Neywa-Labs/mlx-audio-swift.git
+    revision: c7755e2504181a771941bb6f9f26ea79b3cdfce3
+targets:
+  LitTranscriber:
+    type: application
+    platform: macOS
+    sources:
+      - Sources
+      - path: Resources
+        buildPhase: resources
+    dependencies:
+      - package: mlx-audio-swift
+        product: MLXAudioSTT
+      - package: mlx-audio-swift
+        product: MLXAudioCore
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        PRODUCT_BUNDLE_IDENTIFIER: studio.litsquare.LitLocalLoop.Transcriber
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_LSBackgroundOnly: YES
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_IDENTITY: "-"
+    scheme: {}

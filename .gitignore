@@ -1,0 +1,16 @@
+.DS_Store
+.build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+
+# Local signing, recovery, test and release artifacts
+*.p12
+*.p8
+.env
+.env.local
+*.xcresult/
+*.xcarchive/
+codex-restore.json
+shared-picker-models.json
+Lit-Loop-*.zip

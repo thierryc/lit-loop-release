@@ -1,0 +1,992 @@
+import AppKit
+import SwiftUI
+import XCTest
+import Hummingbird
+import HTTPTypes
+@testable import Lit_Loop
+
+@MainActor
+final class LocalModelTests: XCTestCase {
+    func testExistingLibraryAndInterruptedFolderScope() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let file = root.appending(path: "example.gguf")
+        try Data("GGUF".utf8).write(to: file)
+        let id = UUID()
+        let legacy = try JSONSerialization.data(withJSONObject: ["id": id.uuidString, "file": file.absoluteString])
+        let imported = try JSONDecoder().decode(LocalModel.self, from: legacy)
+        XCTAssertFalse(imported.isMLX)
+        XCTAssertEqual(imported.id, id)
+        XCTAssertNil(imported.catalogID)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        defaults.set(try JSONEncoder().encode([imported]), forKey: "models")
+        defaults.set(id.uuidString, forKey: "selectedModel")
+        let state = LoopState(defaults: defaults, integration: .init(support: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)))
+        XCTAssertNotEqual(state.selectedID, id)
+        XCTAssertEqual(state.models, [imported])
+        XCTAssertTrue(state.mlxModels.isEmpty)
+        XCTAssertTrue(state.recommended.flatMap(\.files).allSatisfy { !$0.name.hasSuffix(".gguf") })
+        state.remove(imported)
+        XCTAssertTrue(fm.fileExists(atPath: file.path))
+        let partial = root.appending(path: ".download-" + UUID().uuidString, directoryHint: .isDirectory)
+        try fm.createDirectory(at: partial, withIntermediateDirectories: false)
+        try fm.createSymbolicLink(at: root.appending(path: ".download-" + UUID().uuidString), withDestinationURL: partial)
+        XCTAssertEqual(ModelStorage.interrupted(in: root).map(\.lastPathComponent), [partial.lastPathComponent])
+        let lease = try XCTUnwrap(ModelDownloads.lockStaging(partial))
+        defer { close(lease) }
+        XCTAssertTrue(ModelStorage.interrupted(in: root).isEmpty)
+    }
+
+    func testLegacyShardsAndMLXSelection() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = ["old-00001-of-00002.gguf", "old-00002-of-00002.gguf", "other-00002-of-00002.gguf"]
+            .map { root.appending(path: $0) }
+        for file in files { try Data("GGUF".utf8).write(to: file) }
+        let legacy = try LocalModel(file: files[0], catalogID: "old")
+        XCTAssertEqual(legacy.filesToReveal.map { $0.resolvingSymlinksInPath().path }, files.prefix(2).map { $0.resolvingSymlinksInPath().path })
+        XCTAssertTrue(try XCTUnwrap(legacy.llamaPreset).contains(files[0].path(percentEncoded: false)))
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        defaults.set(try JSONEncoder().encode([legacy]), forKey: "models")
+        defaults.set(legacy.id.uuidString, forKey: "selectedModel")
+        let state = LoopState(defaults: defaults, integration: .init(support: root.appending(path: "support"), codexHome: root))
+        state.addModels([files[0]])
+        XCTAssertEqual(state.models.count, 1)
+        XCTAssertNotEqual(state.selectedID, legacy.id)
+        XCTAssertTrue(state.notice?.contains("Llama App") == true)
+        if NativeModel.supportsMLX {
+            try Data(#"{"model_type":"qwen2"}"#.utf8).write(to: root.appending(path: "config.json"))
+            for name in ["tokenizer.json", "weights.safetensors"] { try Data().write(to: root.appending(path: name)) }
+            state.addModels([root])
+            XCTAssertTrue(state.selectedModel?.isMLX == true)
+            XCTAssertTrue(state.canStart)
+        }
+        state.remove(legacy)
+        XCTAssertTrue(files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+    }
+
+    func testManagedOllamaRestartConfirmation() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard NativeModel.systemUnavailable == nil, let client = env["LIT_LOOP_CODEX_CLIENT"] else {
+            throw XCTSkip("Requires Apple Intelligence and Codex")
+        }
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let ollama = root.appending(path: ".ollama")
+        try FileManager.default.createDirectory(at: ollama, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data().write(to: root.appending(path: "config.toml"))
+        try Data(#"{"OPENAI_API_KEY":"fixture-only"}"#.utf8).write(to: root.appending(path: "auth.json"))
+        try Data(#"{"integrations":{"chatgpt":{"models":["qwen3:latest"]}}}"#.utf8).write(to: ollama.appending(path: "config.json"))
+        try CodexIntegration.writeCatalog(alias: "gpt-fixture", name: "GPT", context: 4096, to: root.appending(path: "models_cache.json"))
+        let suite = UUID().uuidString, defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = LoopState(defaults: defaults, integration: .init(support: root.appending(path: "support"), codexHome: root))
+        state.savePort(Int.random(in: 30000...50000))
+        state.selectSystem()
+        await state.menuOpened()
+        var restarts = 0
+        await state.requestPickerChange(.connection(true), confirm: { _ in true }, restart: { restarts += 1 })
+        XCTAssertTrue(state.managesCompanionModels, state.notice ?? "")
+        await state.requestPickerChange(.ollama(true), confirm: { _ in
+            XCTAssertTrue(state.ollamaSwitchIsOn)
+            XCTAssertFalse(state.ollamaEnabled)
+            return false
+        }, restart: { XCTFail("Cancelled") })
+        XCTAssertFalse(state.ollamaSwitchIsOn)
+        XCTAssertFalse(state.ollamaEnabled)
+        XCTAssertNil(defaults.object(forKey: "integrations.ollama.enabled"))
+        await state.requestPickerChange(.ollama(true), confirm: { action in XCTAssertEqual(action, "add Ollama models"); return true }, restart: { restarts += 1 })
+        XCTAssertTrue(state.ollamaEnabled, state.ollamaMessage ?? "")
+        XCTAssertEqual(state.ollamaMessage, "Ollama configuration is enabled.")
+        let rpc = try CodexRPC(executable: URL(filePath: client), home: root)
+        defer { rpc.close() }
+        XCTAssertEqual(try rpc.modelIDs().last, "qwen3:latest")
+        await state.requestPickerChange(.ollama(false), confirm: { _ in
+            XCTAssertFalse(state.ollamaSwitchIsOn)
+            XCTAssertTrue(state.ollamaEnabled)
+            return false
+        }, restart: { XCTFail("Cancelled") })
+        XCTAssertTrue(state.ollamaSwitchIsOn)
+        XCTAssertTrue(defaults.bool(forKey: "integrations.ollama.enabled"))
+        XCTAssertEqual(try rpc.modelIDs().last, "qwen3:latest")
+        await state.requestPickerChange(.ollama(false), confirm: { _ in true }, restart: { restarts += 1 })
+        XCTAssertFalse(state.ollamaEnabled)
+        XCTAssertEqual(restarts, 3)
+        await state.setCodexConnection(false)
+        await state.stop()
+        while state.phase == .stopping { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertFalse(state.managesCompanionModels)
+    }
+
+    func testRestartReopensSameBundleAndDeliversCodexWindowURL() async throws {
+        let fm = FileManager.default, root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        let bundle = root.appending(path: "Restart Fixture.app")
+        let contents = bundle.appending(path: "Contents")
+        let bin = contents.appending(path: "MacOS/fixture")
+        try fm.createDirectory(at: bin.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let identifier = "studio.litsquare.restart-fixture." + UUID().uuidString
+        let info = ["CFBundleIdentifier": identifier, "CFBundleExecutable": "fixture", "CFBundlePackageType": "APPL",
+                    "CFBundleName": "Restart Fixture", "LSUIElement": true] as [String: Any]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: contents.appending(path: "Info.plist"))
+        let source = root.appending(path: "fixture.m")
+        try """
+        #import <AppKit/AppKit.h>
+        @interface Fixture : NSObject <NSApplicationDelegate>
+        @end
+        @implementation Fixture
+        - (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls {
+            NSURL *dir = [NSBundle.mainBundle.bundleURL URLByDeletingLastPathComponent];
+            NSURL *once = [dir URLByAppendingPathComponent:@"exit-once"];
+            if ([NSFileManager.defaultManager fileExistsAtPath:once.path]) {
+                [NSFileManager.defaultManager removeItemAtURL:once error:nil];
+                [app terminate:nil];
+                return;
+            }
+            [urls.firstObject.absoluteString writeToURL:[dir URLByAppendingPathComponent:@"received-url"]
+                atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        }
+        @end
+        int main(void) {
+            @autoreleasepool {
+                NSApplication *app = [NSApplication sharedApplication];
+                Fixture *delegate = [Fixture new];
+                app.delegate = delegate;
+                [app run];
+            }
+            return 0;
+        }
+        """.write(to: source, atomically: true, encoding: .utf8)
+        let status = try RuntimeCommand.run(URL(filePath: "/usr/bin/clang"), [source.path, "-framework", "AppKit", "-o", bin.path],
+                                            log: .nullDevice, timeout: 30)
+        XCTAssertEqual(status, 0)
+        let original = try await NSWorkspace.shared.openApplication(at: bundle, configuration: .init())
+        defer { for app in NSRunningApplication.runningApplications(withBundleIdentifier: identifier) { _ = app.terminate() } }
+        let marker = root.appending(path: "received-url")
+        try Data().write(to: root.appending(path: "exit-once"))
+        try await ChatGPTRestart.restart(original, at: bundle)
+        XCTAssertTrue(original.isTerminated)
+        XCTAssertEqual(try String(contentsOf: marker, encoding: .utf8), "codex://threads/new?mode=codex")
+        let next = try XCTUnwrap(NSRunningApplication.runningApplications(withBundleIdentifier: identifier).first { !$0.isTerminated })
+        XCTAssertNotEqual(original.processIdentifier, next.processIdentifier)
+
+        // The user may quit ChatGPT while a picker update is still applying.
+        try fm.removeItem(at: marker)
+        XCTAssertTrue(next.terminate())
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while !next.isTerminated && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(next.isTerminated)
+        try await ChatGPTRestart.restart(next, at: bundle)
+        XCTAssertEqual(try String(contentsOf: marker, encoding: .utf8), "codex://threads/new?mode=codex")
+    }
+
+    func testRestartDialogMatchesNativeAlert() throws {
+        let alert = ChatGPTRestart.alert(for: "add Ollama models")
+        let reference = NSAlert()
+        reference.icon = NSApp.applicationIconImage
+        reference.messageText = "Restart ChatGPT to add Ollama models?"
+        reference.informativeText = "ChatGPT must restart to add Ollama models. Any running task will stop."
+        reference.addButton(withTitle: "Restart ChatGPT")
+        reference.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        reference.layout()
+        XCTAssertEqual(alert.messageText, reference.messageText)
+        XCTAssertEqual(alert.informativeText, reference.informativeText)
+        XCTAssertEqual(alert.buttons.map(\.title), ["Restart ChatGPT", "Cancel"])
+        XCTAssertEqual(alert.icon, NSApp.applicationIconImage)
+        RunLoop.main.perform(inModes: [.modalPanel]) {
+            MainActor.assumeIsolated {
+                defer { NSApp.stopModal(withCode: .alertSecondButtonReturn) }
+                XCTAssertEqual(alert.window.frame.size, reference.window.frame.size)
+                XCTAssertEqual(alert.buttons.map(\.frame), reference.buttons.map(\.frame))
+                guard let text = alert.window.contentView?.subviews.compactMap({ $0 as? NSTextField })
+                    .first(where: { $0.stringValue == reference.informativeText })?.attributedStringValue else {
+                    return XCTFail("Missing restart explanation")
+                }
+                let range = (text.string as NSString).range(of: "Any running task will stop.")
+                let font = text.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont
+                XCTAssertTrue(font?.fontDescriptor.symbolicTraits.contains(.bold) == true)
+            }
+        }
+        XCTAssertEqual(alert.runModal(), .alertSecondButtonReturn)
+    }
+
+    func testRegularApplication() {
+        XCTAssertEqual(NSApp.activationPolicy(), .regular)
+    }
+
+    func testSettingsRoutePersistsBeforeOpeningTheMainWindow() throws {
+        let suite = "LitLocalLoop.SidebarTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let navigation = WindowNavigation(defaults: defaults)
+        XCTAssertEqual(navigation.section, .models)
+        navigation.section = .apps
+        XCTAssertEqual(WindowNavigation(defaults: defaults).section, .apps)
+
+        var windowOpens = 0
+        navigation.openSettings {
+            XCTAssertEqual(navigation.section, .settings)
+            XCTAssertEqual(WindowNavigation(defaults: defaults).section, .settings)
+            windowOpens += 1
+        }
+        XCTAssertEqual(windowOpens, 1)
+        defaults.set("Chat", forKey: AppSection.preference)
+        XCTAssertEqual(WindowNavigation(defaults: defaults).section, .models)
+    }
+
+    func testSidebarDestinationsRenderDuringLoginItemLookup() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let root = FileManager.default.temporaryDirectory.appending(path: suite)
+        let started = expectation(description: "Login item lookup started")
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let login = LoginItemSetting {
+            XCTAssertFalse(Thread.isMainThread)
+            started.fulfill()
+            if gate.wait(timeout: .now() + 8) == .timedOut { XCTFail("Navigation waited for the login item") }
+            return .notRegistered
+        }
+        let state = LoopState(defaults: defaults, integration: .init(support: root, codexHome: root),
+                              defaultModelDirectory: root, loginItem: login)
+        let navigation = WindowNavigation(defaults: defaults)
+        let host = NSHostingController(rootView: Dashboard(state: state, navigation: navigation))
+        let window = NSWindow(contentViewController: host)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.setContentSize(.init(width: 920, height: 630))
+        window.makeKeyAndOrderFront(nil)
+
+        func sidebar(in view: NSView) -> NSOutlineView? {
+            if let outline = view as? NSOutlineView { return outline }
+            return view.subviews.lazy.compactMap { sidebar(in: $0) }.first
+        }
+        host.view.layoutSubtreeIfNeeded()
+        let outline = try XCTUnwrap(sidebar(in: host.view))
+        func select(_ section: AppSection) async throws {
+            let row = try XCTUnwrap(AppSection.allCases.firstIndex(of: section))
+            let start = ContinuousClock.now
+            outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            repeat {
+                try await Task.sleep(for: .milliseconds(5))
+                host.view.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if navigation.section == section && window.title == section.rawValue {
+                    print("Sidebar to \(section.rawValue), destination displayed after \(start.duration(to: .now))")
+                    return
+                }
+            } while start.duration(to: .now) < .seconds(2)
+            XCTFail("\(section.rawValue) did not appear while the login item lookup was pending")
+        }
+        try await select(.settings)
+        await fulfillment(of: [started], timeout: 2)
+        try await select(.apps)
+        try await select(.models)
+        XCTAssertNil(login.status)
+    }
+
+    func testMissingPathOnMountedVolumeIsDistinctFromDisconnectedDrive() throws {
+        let current = FileManager.default.temporaryDirectory
+        let uuid = try XCTUnwrap(try current.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString)
+        let snapshot = ModelVolumeSnapshot()
+        XCTAssertFalse(snapshot.isDisconnected(current.appending(path: UUID().uuidString), volumeID: uuid))
+        let absentDrive = URL(filePath: "/Volumes/" + UUID().uuidString + "/Models", directoryHint: .isDirectory)
+        XCTAssertTrue(snapshot.isDisconnected(absentDrive, volumeID: UUID().uuidString))
+        XCTAssertTrue(snapshot.isDisconnected(absentDrive, volumeID: nil))
+    }
+
+    func testRestoreCodexProvider() async throws {
+        guard let path = ProcessInfo.processInfo.environment["LIT_LOOP_CODEX_CLIENT"] else { throw XCTSkip("Supply an installed Codex executable") }
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appending(path: "config.toml")
+        try "model = \"original-model\"\n".write(to: file, atomically: true, encoding: .utf8)
+        let integration = CodexIntegration(support: root.appending(path: "app"), codexHome: root)
+        let exe = URL(filePath: path)
+        let port = Int.random(in: 30000...50000)
+        let endpoint = LocalResponsesClient.endpoint(port: port)
+        let bridge = NativeBridge(alias: "lit-loop-test", token: "test-key", port: port) { _ in
+            AsyncThrowingStream { $0.finish() }
+        }
+        let (ready, signal) = AsyncThrowingStream<Void, Error>.makeStream()
+        let server = Task {
+            do { try await bridge.run { signal.yield(()); signal.finish() } }
+            catch { signal.finish(throwing: error) }
+        }
+        defer { server.cancel() }
+        for try await _ in ready { break }
+        try await Task.detached {
+            let before = try CodexRPC(executable: exe, home: root)
+            defer { before.close() }
+            let cloud = try before.modelIDs(provider: "openai")
+            XCTAssertTrue(cloud.contains { $0.hasPrefix("gpt-") })
+            try integration.enable(executable: exe, alias: "lit-loop-test", endpoint: endpoint, apiKey: "test-key")
+            // A second home can have identical settings, for example after copying a profile.
+            let otherHome = root.appending(path: "other-home")
+            try FileManager.default.createDirectory(at: otherHome, withIntermediateDirectories: true)
+            let otherFile = otherHome.appending(path: "config.toml")
+            try FileManager.default.copyItem(at: file, to: otherFile)
+            let originalBytes = try Data(contentsOf: otherFile)
+            let other = CodexIntegration(support: root.appending(path: "app"), codexHome: otherHome)
+            XCTAssertThrowsError(try other.disable(executable: exe)) { error in
+                XCTAssertTrue(error.localizedDescription.contains("another Codex config file"))
+            }
+            XCTAssertTrue(integration.hasSettings)
+            XCTAssertEqual(try Data(contentsOf: otherFile), originalBytes)
+            let after = try CodexRPC(executable: exe, home: root)
+            defer { after.close() }
+            XCTAssertEqual(try after.modelIDs(provider: "openai"), cloud)
+            XCTAssertEqual(try after.modelIDs(provider: CodexIntegration.provider), ["lit-loop-test"])
+            let config = try after.userConfig()
+            XCTAssertTrue(config.value(at: "model_provider") is NSNull)
+            XCTAssertTrue(config.value(at: "model_catalog_json") is NSNull)
+            XCTAssertEqual(config.value(at: "model") as? String, "original-model")
+            try integration.selectProvider(local: true, executable: exe)
+            let local = try CodexRPC(executable: exe, home: root)
+            defer { local.close() }
+            XCTAssertEqual(try local.modelIDs(), ["lit-loop-test"])
+            XCTAssertEqual(try local.userConfig().value(at: "model") as? String, "lit-loop-test")
+            try integration.selectProvider(local: false, executable: exe)
+            let openAI = try CodexRPC(executable: exe, home: root)
+            defer { openAI.close() }
+            XCTAssertEqual(try openAI.modelIDs(), cloud)
+            XCTAssertEqual(try openAI.userConfig().value(at: "model") as? String, "original-model")
+            try integration.selectProvider(local: true, executable: exe)
+            XCTAssertTrue(integration.hasSettings)
+            XCTAssertEqual(integration.recordedAlias, "lit-loop-test")
+            try integration.disable(executable: exe)
+        }.value
+        XCTAssertFalse(integration.hasSettings)
+        let restored = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertTrue(restored.contains("original-model"))
+        XCTAssertFalse(restored.contains("test-key"))
+        XCTAssertFalse(restored.contains(CodexIntegration.provider))
+    }
+
+    func testSharedPickerRoutesAndRestores() async throws {
+        guard let path = ProcessInfo.processInfo.environment["LIT_LOOP_CODEX_CLIENT"] else { throw XCTSkip("Requires Codex") }
+        let exe = URL(filePath: path)
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let upstream = Router()
+        upstream.post("api/codex/v1/responses") { req, _ -> Response in
+            guard req.headers[.authorization] == nil, req.headers[HTTPField.Name("ChatGPT-Account-ID")!] == nil else { return Response(status: .unauthorized) }
+            let body = try await req.body.collect(upTo: 2048)
+            return Response(status: .ok, body: .init(byteBuffer: body))
+        }
+        upstream.post("v1/responses") { req, _ -> Response in
+            if req.headers[.authorization] == nil && req.headers[HTTPField.Name("ChatGPT-Account-ID")!] == nil {
+                let body = try await req.body.collect(upTo: 2048)
+                return Response(status: .ok, body: .init(byteBuffer: body))
+            }
+            guard req.headers[.authorization] == "Bearer fixture-apple",
+                  req.headers[HTTPField.Name("ChatGPT-Account-ID")!] == nil else { return Response(status: .unauthorized) }
+            return Response(status: .ok, body: .init(byteBuffer: .init(string: "apple backend")))
+        }
+        let (ports, signal) = AsyncStream<Int>.makeStream()
+        let app = Application(router: upstream, configuration: .init(address: .hostname("127.0.0.1", port: 0))) { channel in
+            if let port = channel.localAddress?.port { signal.yield(port) }
+            signal.finish()
+        }
+        let backend = Task { defer { signal.finish() }; try await app.run() }
+        defer { backend.cancel() }
+        var iterator = ports.makeAsyncIterator()
+        let port = await iterator.next()
+        let host = "http://127.0.0.1:" + String(try XCTUnwrap(port))
+        let catalog = root.appending(path: "ollama-launch-models.json")
+        func row(_ id: String, priority: Int) -> [String: Any] {
+            var entry = (CodexIntegration.modelCatalog(alias: id, name: id, context: 4096)["models"] as! [[String: Any]])[0]
+            entry["priority"] = priority
+            return entry
+        }
+        let openAI = [row("gpt-fixture", priority: 1), row("cloud-fixture", priority: 2)]
+        let cache = root.appending(path: "models_cache.codex_work_desktop.json")
+        try JSONSerialization.data(withJSONObject: ["models": openAI]).write(to: cache)
+        try Data(#"{"OPENAI_API_KEY":"fixture-local-only"}"#.utf8).write(to: root.appending(path: "auth.json"))
+        let originals = [row("gpt-oss:20b", priority: 0), row("retired-cloud", priority: 9)] + openAI
+        let originalBytes = try JSONSerialization.data(withJSONObject: ["models": originals])
+        try originalBytes.write(to: catalog)
+        try Data(#"{"models":[{"slug":"gpt-oss:20b"}]}"#.utf8).write(to: root.appending(path: "ollama-launch-codex-routing.json"))
+        let config = root.appending(path: "config.toml")
+        try #"model = "cloud-fixture""#.appending("\nopenai_base_url = \"\(host)/api/codex/v1\"\nmodel_catalog_json = \"\(catalog.path)\"\n")
+            .write(to: config, atomically: true, encoding: .utf8)
+        let integration = CodexIntegration(support: root.appending(path: "support"), codexHome: root)
+        let initialStatus = try integration.ollamaStatus(executable: exe)
+        XCTAssertEqual(initialStatus.pickerCatalog, catalog)
+        XCTAssertTrue(initialStatus.connected)
+        let inventory = Data(#"{"data":[{"id":"gpt-oss:20b","context_length":8192,"status":{"value":"unloaded"}},{"id":"gpt-oss:20b"},{"id":"speech","architecture":{"output_modalities":["audio"]}}]}"#.utf8)
+        let llama = try LlamaServerCatalog.decode(inventory, port: XCTUnwrap(port))
+        XCTAssertEqual(llama.models.count, 1)
+        XCTAssertEqual(llama.models.first?.context, 8192)
+        let started = try await integration.connect(executable: exe, models: [.init(alias: "lit-loop-test", name: "Apple Intelligence", context: 4096)], endpoint: URL(string: host + "/v1")!, apiKey: "fixture-apple", includeOllama: true, llama: llama)
+        let listener = try XCTUnwrap(started)
+        defer { listener.task.cancel() }
+        let rpc = try CodexRPC(executable: exe, home: root)
+        defer { rpc.close() }
+        let sharedStatus = try integration.ollamaStatus(executable: exe)
+        XCTAssertEqual(sharedStatus.pickerCatalog, catalog)
+        XCTAssertFalse(sharedStatus.connected)
+        XCTAssertEqual(try rpc.modelIDs(), ["cloud-fixture", "gpt-fixture", "lit-loop-test", "gpt-oss:20b", "llama.cpp/gpt-oss:20b"])
+        XCTAssertEqual(try rpc.userConfig().value(at: "model") as? String, "cloud-fixture")
+        for id in ["gpt-oss:20b", "lit-loop-test", "llama.cpp/gpt-oss:20b"] {
+            var req = URLRequest(url: listener.endpoint.appending(path: "responses"))
+            req.httpMethod = "POST"
+            req.setValue("Bearer fixture-codex", forHTTPHeaderField: "Authorization")
+            req.setValue("fixture-account", forHTTPHeaderField: "ChatGPT-Account-ID")
+            req.httpBody = try JSONSerialization.data(withJSONObject: ["model": id])
+            let (data, response) = try await URLSession.shared.data(for: req)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            if id == "lit-loop-test" { XCTAssertEqual(String(decoding: data, as: UTF8.self), "apple backend") }
+            else if id == "llama.cpp/gpt-oss:20b" {
+                let received = try JSONDecoder().decode([String: String].self, from: data)
+                XCTAssertEqual(received["model"], "gpt-oss:20b")
+            } else { XCTAssertEqual(data, req.httpBody) }
+        }
+        _ = try await integration.refreshPicker(executable: exe, models: [.init(alias: "lit-loop-test", name: "Apple Intelligence", context: 4096)], includeOllama: false, listener: listener)
+        let standalone = try CodexRPC(executable: exe, home: root)
+        defer { standalone.close() }
+        XCTAssertEqual(try standalone.modelIDs(), ["cloud-fixture", "gpt-fixture", "lit-loop-test"])
+        let standaloneRoutes = await listener.routing.routes
+        XCTAssertNil(standaloneRoutes.upstream(for: "gpt-oss:20b"))
+        XCTAssertNil(standaloneRoutes.upstream(for: "llama.cpp/gpt-oss:20b"))
+        // A collision on re-enable must leave the active standalone catalog and routes intact.
+        try JSONSerialization.data(withJSONObject: ["models": originals + [row("lit-loop-test", priority: 3)]]).write(to: catalog)
+        do {
+            _ = try await integration.refreshPicker(executable: exe, models: [.init(alias: "lit-loop-test", name: "Apple Intelligence", context: 4096)], includeOllama: true, listener: listener)
+            XCTFail("Expected a conflicting model ID to be rejected.")
+        } catch {
+            let routes = await listener.routing.routes
+            XCTAssertEqual(routes, standaloneRoutes)
+        }
+        try originalBytes.write(to: catalog)
+        try JSONSerialization.data(withJSONObject: ["models": [openAI[1], row("new-cloud", priority: 3)]]).write(to: cache, options: .atomic)
+        let changed = try await integration.refreshPicker(executable: exe, models: [.init(alias: "lit-loop-test", name: "Apple Intelligence", context: 4096)], includeOllama: true, listener: listener)
+        XCTAssertTrue(changed)
+        let refreshed = try CodexRPC(executable: exe, home: root)
+        defer { refreshed.close() }
+        XCTAssertEqual(try refreshed.modelIDs(), ["cloud-fixture", "new-cloud", "lit-loop-test", "gpt-oss:20b"])
+        // An intervening edit to a managed key takes precedence on removal.
+        try refreshed.write(["openai_base_url": "http://localhost:29100/custom", "model": "new-cloud"], using: refreshed.userConfig())
+        try integration.disable(executable: exe)
+        await listener.stop()
+        let restored = try rpc.userConfig()
+        XCTAssertEqual(restored.value(at: "openai_base_url") as? String, "http://localhost:29100/custom")
+        XCTAssertEqual(restored.value(at: "model_catalog_json") as? String, catalog.path)
+        XCTAssertEqual(restored.value(at: "model") as? String, "new-cloud")
+        XCTAssertTrue(restored.value(at: "features.enable_request_compression") is NSNull)
+        XCTAssertEqual(try Data(contentsOf: catalog), originalBytes)
+    }
+
+    func testOllamaPreferenceAndStandalonePicker() async throws {
+        guard let path = ProcessInfo.processInfo.environment["LIT_LOOP_CODEX_CLIENT"] else { throw XCTSkip("Requires Codex") }
+        let exe = URL(fileURLWithPath: path)
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appending(path: "config.toml")
+        let catalog = root.appending(path: "ollama-launch-models.json")
+        try CodexIntegration.writeCatalog(alias: "gpt-fixture", name: "Cloud", context: 4096, to: catalog)
+        try Data().write(to: file)
+        let integration = CodexIntegration(support: root.appending(path: "support"), codexHome: root)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: "integrations.ollama.enabled") // Previous releases stored an independent switch.
+        let state = LoopState(defaults: defaults, integration: integration)
+        await state.menuOpened()
+        XCTAssertFalse(state.ollamaDetected)
+        let settings = "openai_base_url = \"http://127.0.0.1:11434/api/codex/v1\"\nmodel_catalog_json = \"\(catalog.path)\"\n"
+        try settings.write(to: file, atomically: true, encoding: .utf8)
+        await state.menuOpened()
+        XCTAssertTrue(state.ollamaDetected)
+        XCTAssertTrue(state.ollamaEnabled)
+        let ollamaHome = root.appending(path: ".ollama")
+        try FileManager.default.createDirectory(at: ollamaHome, withIntermediateDirectories: true)
+        try Data(#"{"integrations":{"chatgpt":{"models":["qwen3:latest"],"onboarded":true}}}"#.utf8)
+            .write(to: ollamaHome.appending(path: "config.json"))
+        try Data().write(to: file)
+        await state.menuOpened()
+        XCTAssertTrue(state.ollamaDetected)
+        XCTAssertFalse(state.ollamaEnabled)
+        let controller = MenuBarController(state: state, navigation: WindowNavigation(defaults: defaults),
+                                           defaults: defaults, openMainWindow: {})
+        let codex = try XCTUnwrap(controller.menu.item(withTitle: "Codex"))
+        XCTAssertEqual(codex.state, state.linked ? .on : .off)
+        for title in ["Ollama", "llama.cpp", "Claude"] {
+            XCTAssertNil(controller.menu.item(withTitle: title))
+        }
+        await state.requestPickerChange(.ollama(true), confirm: { _ in XCTFail("External configuration is read-only"); return false }, restart: { XCTFail() })
+        XCTAssertFalse(state.ollamaEnabled)
+        try settings.write(to: file, atomically: true, encoding: .utf8)
+        await state.menuOpened()
+        XCTAssertTrue(state.ollamaEnabled)
+        XCTAssertNil(state.ollamaMessage)
+        let relaunched = LoopState(defaults: defaults, integration: integration)
+        await relaunched.menuOpened()
+        XCTAssertTrue(relaunched.ollamaEnabled)
+        XCTAssertNil(relaunched.ollamaMessage)
+        try Data().write(to: file)
+        await relaunched.menuOpened()
+        XCTAssertTrue(relaunched.ollamaDetected)
+        XCTAssertFalse(relaunched.ollamaEnabled)
+        try settings.write(to: file, atomically: true, encoding: .utf8)
+        await relaunched.menuOpened()
+        XCTAssertTrue(relaunched.ollamaDetected)
+        XCTAssertTrue(relaunched.ollamaEnabled)
+        XCTAssertNil(relaunched.ollamaMessage)
+        try Data().write(to: file)
+        // Synthetic API credentials exercise account/read without a network chat.
+        try Data(#"{"OPENAI_API_KEY":"fixture-test-key"}"#.utf8).write(to: root.appending(path: "auth.json"))
+        try FileManager.default.copyItem(at: catalog, to: root.appending(path: "models_cache.codex_work_desktop.json"))
+        let started = try await integration.connect(executable: exe, models: [.init(alias: "lit-loop-test", name: "Local", context: 4096)],
+                                                    endpoint: URL(string: "http://127.0.0.1:29199/v1")!, apiKey: "local")
+        let listener = try XCTUnwrap(started)
+        defer { listener.task.cancel() }
+        let routes = await listener.routing.routes
+        XCTAssertEqual(routes.upstream(for: "gpt-fixture")?.absoluteString, "https://api.openai.com/v1")
+        XCTAssertNil(routes.upstream(for: "gpt-oss:20b"))
+        let rpc = try CodexRPC(executable: exe, home: root)
+        defer { rpc.close() }
+        XCTAssertEqual(try rpc.modelIDs(), ["gpt-fixture", "lit-loop-test"])
+        XCTAssertTrue(try rpc.userConfig().value(at: "model") is NSNull)
+        XCTAssertTrue(try rpc.userConfig().value(at: "features.enable_request_compression") is NSNull)
+        // A new integration instance recovers the previous run's journal.
+        try CodexIntegration(support: root.appending(path: "support"), codexHome: root).disable(executable: exe)
+        let restored = try rpc.userConfig()
+        XCTAssertTrue(restored.value(at: "openai_base_url") is NSNull)
+        XCTAssertTrue(restored.value(at: "model_catalog_json") is NSNull)
+        XCTAssertTrue(restored.value(at: "model") is NSNull)
+    }
+
+    func testLegacySharedPickerPreferenceAndRestore() async throws {
+        guard let path = ProcessInfo.processInfo.environment["LIT_LOOP_CODEX_CLIENT"] else { throw XCTSkip("Requires Codex") }
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let exe = URL(fileURLWithPath: path), base = "http://127.0.0.1:49195/old/v1"
+        let originalBase = "http://127.0.0.1:11434/api/codex/v1"
+        let catalog = root.appending(path: "shared-picker-models.json")
+        try CodexIntegration.writeCatalog(alias: "gpt-example", name: "GPT", context: 4096, to: catalog)
+        let applied: [String: Any] = ["openai_base_url": base, "model_catalog_json": catalog.path,
+                                      "model": "gpt-example", "features.enable_request_compression": false]
+        let original: [String: Any] = ["openai_base_url": originalBase, "model_catalog_json": NSNull(),
+                                       "model": NSNull(), "features.enable_request_compression": NSNull()]
+        let receipt = root.appending(path: "codex-restore.json")
+        try JSONSerialization.data(withJSONObject: ["alias": "lit-loop-test", "original": original, "applied": applied]).write(to: receipt)
+        try "model = \"user-edit\"\nopenai_base_url = \"\(base)\"\nmodel_catalog_json = \"\(catalog.path)\"\n[features]\nenable_request_compression = false\n"
+            .write(to: root.appending(path: "config.toml"), atomically: true, encoding: .utf8)
+        let integration = CodexIntegration(support: root, codexHome: root)
+        let suite = UUID().uuidString, defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = LoopState(defaults: defaults, integration: integration)
+        XCTAssertFalse(state.ollamaEnabled)
+        XCTAssertNil(state.ollamaMessage)
+        state.startCatalogMonitor()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while state.linked && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertFalse(state.linked)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: receipt.path))
+        XCTAssertEqual(state.phase, .stopped)
+        let rpc = try CodexRPC(executable: exe, home: root)
+        defer { rpc.close() }
+        let result = try rpc.userConfig()
+        XCTAssertEqual(result.value(at: "model") as? String, "user-edit")
+        XCTAssertEqual(result.value(at: "openai_base_url") as? String, originalBase)
+        XCTAssertTrue(result.value(at: "features.enable_request_compression") is NSNull)
+        XCTAssertTrue(result.value(at: "model_catalog_json") is NSNull)
+        XCTAssertFalse(integration.hasSettings)
+    }
+
+    func testCompressedCodexBody() throws {
+        let frame = try XCTUnwrap(Data(base64Encoded: "KLUv/QRYyQAAeyJtb2RlbCI6ImxpdC1sb29wLXRlc3Qiff4wc4w="))
+        let decoded = try SharedPickerRouter.decodeZstd(.init(bytes: frame), limit: 100)
+        XCTAssertEqual(String(buffer: decoded), #"{"model":"lit-loop-test"}"#)
+        XCTAssertThrowsError(try SharedPickerRouter.decodeZstd(.init(bytes: frame), limit: 4))
+        XCTAssertThrowsError(try SharedPickerRouter.decodeZstd(.init(bytes: frame.dropLast()), limit: 100))
+    }
+
+    func testSignedInGPTThroughStandaloneRouter() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let id = env["LIT_LOOP_LIVE_GPT"], let path = env["LIT_LOOP_CODEX_CLIENT"] else { throw XCTSkip("Opt-in signed-in GPT chat") }
+        let exe = URL(fileURLWithPath: path)
+        let rpc = try CodexRPC(executable: exe, home: nil)
+        defer { rpc.close() }
+        let destination = try rpc.nativeOpenAIEndpoint(config: rpc.userConfig())
+        let router = SharedPickerRouter(runtime: URL(string: "http://127.0.0.1:29199/v1")!, runtimeKey: "local",
+                                        routes: .init(openAI: destination, openAIModels: [id], ollama: nil, ollamaModels: []))
+        let listener = try await router.start()
+        defer { listener.task.cancel() }
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let answer = root.appending(path: "answer.txt")
+        let args = ["exec", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check", "--sandbox", "read-only",
+                    "-C", root.path, "-m", id, "-c", "openai_base_url=\"\(listener.endpoint.absoluteString)\"",
+                    "-o", answer.path, "Reply with only the word PONG. Do not use tools."]
+        let status = try await Task.detached {
+            try RuntimeCommand.run(exe, args, log: .nullDevice, timeout: 90)
+        }.value
+        XCTAssertEqual(status, 0)
+        XCTAssertTrue((try? String(contentsOf: answer, encoding: .utf8))?.uppercased().contains("PONG") == true)
+    }
+
+    func testLiveSharedPickerWithAppleAndOllama() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard #available(macOS 26, *), NativeModel.systemUnavailable == nil,
+              let ollamaID = env["LIT_LOOP_LIVE_OLLAMA"], let path = env["LIT_LOOP_CODEX_CLIENT"] else {
+            throw XCTSkip("Opt-in Apple Intelligence and Ollama chat")
+        }
+        let exe = URL(fileURLWithPath: path)
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data().write(to: root.appending(path: "config.toml"))
+        try CodexIntegration.writeCatalog(alias: "gpt-fixture", name: "GPT", context: 4096, to: root.appending(path: "models_cache.json"))
+        let ollama = root.appending(path: ".ollama")
+        try FileManager.default.createDirectory(at: ollama, withIntermediateDirectories: false)
+        try JSONSerialization.data(withJSONObject: ["integrations": ["chatgpt": ["models": [ollamaID]]]])
+            .write(to: ollama.appending(path: "config.json"))
+        try Data(#"{"OPENAI_API_KEY":"fixture-local-only"}"#.utf8).write(to: root.appending(path: "auth.json"))
+        let native = try NativeModel.system()
+        let port = Int.random(in: 30000...49000), alias = "lit-loop-apple", key = UUID().uuidString
+        var appleRequests = 0
+        let bridge = NativeBridge(alias: alias, token: key, port: port, catalogName: "Apple Intelligence", catalogContext: native.context) { body in
+            appleRequests += 1
+            return native.events(body)
+        }
+        let (ready, signal) = AsyncThrowingStream<Void, Error>.makeStream()
+        let task = Task {
+            do { try await bridge.run { signal.yield(()); signal.finish() } } catch { signal.finish(throwing: error) }
+        }
+        defer { task.cancel() }
+        for try await _ in ready { break }
+        let support = root.appending(path: "support")
+        let integration = CodexIntegration(support: support, codexHome: root)
+        let started = try await integration.connect(executable: exe, models: [.init(alias: alias, name: "Apple Intelligence", context: native.context)],
+                                                    endpoint: LocalResponsesClient.endpoint(port: port), apiKey: key, includeOllama: true)
+        let listener = try XCTUnwrap(started)
+        defer { listener.task.cancel() }
+        let remote = try CodexRPC(executable: exe, home: root)
+        defer { remote.close() }
+        let ids = try remote.modelIDs()
+        XCTAssertLessThan(try XCTUnwrap(ids.firstIndex(of: alias)), try XCTUnwrap(ids.firstIndex(of: ollamaID)))
+        for id in [alias, ollamaID] {
+            let answer = root.appending(path: UUID().uuidString)
+            let args = ["exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "-C", root.path,
+                        "-m", id, "-o", answer.path, "Greet me in one short sentence."]
+            let status = try await Task.detached {
+                let environment = ["HOME": NSHomeDirectory(), "CODEX_HOME": root.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+                                   "OPENAI_API_KEY": "fixture-local-only"]
+                return try RuntimeCommand.run(exe, args, log: .nullDevice, timeout: 120, environment: environment)
+            }.value
+            XCTAssertEqual(status, 0, id)
+            let reply = (try? String(contentsOf: answer, encoding: .utf8)) ?? ""
+            XCTAssertFalse(reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "No assistant message from " + id)
+            print("\(id) smoke chat: " + String(reply.prefix(160)))
+            XCTAssertGreaterThan(appleRequests, 0, "The selected Apple model must have served the first chat.")
+        }
+        try integration.disable(executable: exe)
+        await listener.stop()
+        task.cancel()
+        await task.value
+        await native.release()
+    }
+
+    func testAppleSession() async throws {
+        guard #available(macOS 26, *), NativeModel.systemUnavailable == nil else { throw XCTSkip("System model unavailable") }
+        let model = try NativeModel.system()
+        let result = try await model.respond("What is two plus two? Answer in one word.")
+        XCTAssertFalse(result.isEmpty)
+        await model.release()
+    }
+
+    func testOfflineMLXSession() async throws {
+        guard NativeModel.supportsMLX, let path = ProcessInfo.processInfo.environment["LIT_LOOP_MLX_FIXTURE"] else {
+            throw XCTSkip("Supply LIT_LOOP_MLX_FIXTURE to run local MLX inference")
+        }
+        let folder = URL(filePath: path, directoryHint: .isDirectory)
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let integration = CodexIntegration(support: root.appending(path: "support"), codexHome: root)
+        let state = LoopState(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)), integration: integration)
+        state.addModels([folder])
+        state.savePort(Int.random(in: 30000...50000))
+        XCTAssertEqual(state.selectionName, folder.lastPathComponent)
+        state.start()
+        while state.phase == .starting { try await Task.sleep(for: .milliseconds(25)) }
+        let answer = try await state.test("What is two plus two? Answer briefly.")
+        XCTAssertFalse(answer.isEmpty)
+        if let client = ProcessInfo.processInfo.environment["LIT_LOOP_CODEX_CLIENT"] {
+            try "model = \"gpt-fixture\"\n".write(to: root.appending(path: "config.toml"), atomically: true, encoding: .utf8)
+            try Data(#"{"OPENAI_API_KEY":"fixture-local-only"}"#.utf8).write(to: root.appending(path: "auth.json"))
+            try CodexIntegration.writeCatalog(alias: "gpt-fixture", name: "GPT", context: 4096, to: root.appending(path: "models_cache.json"))
+            await state.setCodexConnection(true)
+            XCTAssertTrue(state.sharedPicker, state.notice ?? "")
+            let rpc = try CodexRPC(executable: URL(filePath: client), home: root)
+            defer { rpc.close() }
+            XCTAssertEqual(try rpc.modelIDs(), ["gpt-fixture"] + (NativeModel.systemUnavailable == nil ? ["lit-loop-apple"] : []) + [state.nativeAlias])
+            let base = try XCTUnwrap(try rpc.userConfig().value(at: "openai_base_url") as? String)
+            var request = URLRequest(url: try XCTUnwrap(URL(string: base)).appending(path: "responses"), timeoutInterval: 35)
+            request.httpMethod = "POST"
+            request.httpBody = try JSONSerialization.data(withJSONObject: ["model": state.nativeAlias, "input": "Say hello.", "tool_choice": "none", "max_output_tokens": 32])
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(body["status"] as? String, "completed")
+            await state.setCodexConnection(false)
+            XCTAssertEqual(try rpc.userConfig().value(at: "model") as? String, "gpt-fixture")
+        }
+        await state.stop()
+    }
+
+    func testLiveBridgeProtocol() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard #available(macOS 26, *), env["LIT_LOOP_CODEX_PROBE"] == "1" else { throw XCTSkip("Opt-in live bridge test") }
+        let native: NativeModel
+        if let folder = env["LIT_LOOP_BRIDGE_MLX"] { native = try await .load(folder: URL(filePath: folder, directoryHint: .isDirectory)) }
+        else { native = try .system() }
+        let port = Int.random(in: 30000...50000)
+        let key = UUID().uuidString
+        let bridge = NativeBridge(alias: "lit-loop-probe", token: key, port: port, events: native.events)
+        let (ready, signal) = AsyncThrowingStream<Void, Error>.makeStream()
+        let server = Task {
+            do { try await bridge.run { signal.yield(()); signal.finish() } }
+            catch { signal.finish(throwing: error) }
+        }
+        defer { server.cancel() }
+        for try await _ in ready { break }
+        let endpoint = LocalResponsesClient.endpoint(port: port)
+        let (_, response) = try await URLSession.shared.data(from: endpoint.appending(path: "models"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 401)
+        let client = LocalResponsesClient(apiKey: key)
+        try await client.checkResponses(port: port, alias: bridge.alias)
+        var req = URLRequest(url: endpoint.appending(path: "responses"))
+        req.httpMethod = "POST"
+        req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        req.httpBody = try JSONSerialization.data(withJSONObject: [
+            "model": bridge.alias, "tool_choice": "none",
+            "input": [
+                ["type": "message", "role": "user", "content": [["type": "input_text", "text": "Call read_verification_code and repeat the code it returns."]]],
+                ["type": "function_call", "name": "read_verification_code", "call_id": "probe", "arguments": "{}"],
+                ["type": "function_call_output", "call_id": "probe", "output": "The verification code is loop-d30ab194."]
+            ]
+        ])
+        let (data, http) = try await URLSession.shared.data(for: req)
+        XCTAssertEqual((http as? HTTPURLResponse)?.statusCode, 200)
+        let responseBody = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(responseBody["status"] as? String, "completed")
+        if env["LIT_LOOP_BRIDGE_MLX"] == nil {
+            req.httpBody = try JSONSerialization.data(withJSONObject: [
+                "model": bridge.alias, "input": String(repeating: " word", count: native.context * 2)
+            ])
+            let (errorData, overflow) = try await URLSession.shared.data(for: req)
+            XCTAssertEqual((overflow as? HTTPURLResponse)?.statusCode, 400)
+            let details = try XCTUnwrap(JSONSerialization.jsonObject(with: errorData) as? [String: Any])
+            XCTAssertEqual((details["error"] as? [String: String])?["code"], "context_length_exceeded")
+        }
+        if let exe = env["LIT_LOOP_CODEX_CLIENT"] {
+            do {
+                try await CodexIntegration.verifyChat(executable: URL(filePath: exe), alias: bridge.alias, context: native.context, endpoint: endpoint, key: key)
+                print("Isolated Codex chat passed")
+            } catch { print("Isolated Codex chat result: " + error.localizedDescription) }
+        }
+        server.cancel()
+        await server.value
+        await native.release()
+    }
+
+    func testBridgeCancelsGenerationOnDisconnect() async throws {
+        let cancelled = XCTestExpectation(description: "Generator cancelled after the HTTP client disconnects")
+        let bridge = NativeBridge(alias: "cancel-test", token: "test", port: Int.random(in: 30000...50000)) { _ in
+            AsyncThrowingStream { continuation in
+                let work = Task {
+                    continuation.yield(NativeEvent.text("hello"))
+                    do { try await Task.sleep(for: .seconds(20)) }
+                    catch { cancelled.fulfill() }
+                    continuation.finish()
+                }
+                continuation.onTermination = { _ in work.cancel() }
+            }
+        }
+        let (ready, signal) = AsyncThrowingStream<Void, Error>.makeStream()
+        let server = Task {
+            do { try await bridge.run { signal.yield(()); signal.finish() } }
+            catch { signal.finish(throwing: error) }
+        }
+        defer { server.cancel() }
+        for try await _ in ready { break }
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        var request = URLRequest(url: LocalResponsesClient.endpoint(port: bridge.port).appending(path: "responses"))
+        request.httpMethod = "POST"
+        request.setValue("Bearer test", forHTTPHeaderField: "Authorization")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["model": bridge.alias, "input": "hello", "stream": true])
+        let (bytes, _) = try await session.bytes(for: request)
+        for try await line in bytes.lines where line == "event: response.output_text.delta" {
+            bytes.task.cancel()
+            break
+        }
+        let result = await XCTWaiter.fulfillment(of: [cancelled], timeout: 5)
+        XCTAssertEqual(result, .completed)
+        server.cancel()
+        await server.value
+    }
+
+    func testDashboardConnectionShowsProgressFromStopped() async throws {
+        guard ProcessInfo.processInfo.environment["LIT_LOOP_CODEX_PROBE"] == "1",
+              let client = ProcessInfo.processInfo.environment["LIT_LOOP_CODEX_CLIENT"],
+              NativeModel.systemUnavailable == nil else { throw XCTSkip("Requires Apple Intelligence and Codex") }
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data().write(to: root.appending(path: "config.toml"))
+        try Data(#"{"OPENAI_API_KEY":"fixture-local-only"}"#.utf8).write(to: root.appending(path: "auth.json"))
+        try CodexIntegration.writeCatalog(alias: "gpt-fixture", name: "GPT", context: 4096, to: root.appending(path: "models_cache.json"))
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let state = LoopState(defaults: defaults, integration: .init(support: root.appending(path: "app"), codexHome: root))
+        let folders = ["LIT_LOOP_MLX_FIXTURE", "LIT_LOOP_SECOND_MLX_FIXTURE"]
+            .compactMap { ProcessInfo.processInfo.environment[$0] }
+        state.addModels(folders.map { URL(filePath: $0, directoryHint: .isDirectory) })
+        XCTAssertEqual(state.mlxModels.count, folders.count)
+        state.selectSystem()
+        state.savePort(Int.random(in: 30000...50000))
+        XCTAssertEqual(state.phase, .stopped)
+        XCTAssertTrue(state.canChangeConnection)
+        var sawConnectionProgress = false
+        let monitor = Task {
+            while !Task.isCancelled {
+                XCTAssertFalse(state.checkingTools)
+                if state.connectionActivity != nil {
+                    sawConnectionProgress = true
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        await state.setCodexConnection(true)
+        monitor.cancel()
+        XCTAssertTrue(sawConnectionProgress)
+        XCTAssertNil(state.connectionActivity)
+        XCTAssertTrue(state.linked, state.notice ?? "")
+        XCTAssertTrue(state.sharedPicker)
+        let models = state.mlxModels
+        let aliases = models.map(\.alias)
+        var ids = ["lit-loop-apple"] + aliases
+        if aliases.count > 1, let first = aliases.first { ids.append(first) }
+        if !aliases.isEmpty { ids.append("lit-loop-apple") }
+        var resident: String?
+        let rpc = try CodexRPC(executable: URL(filePath: client), home: root)
+        defer { rpc.close() }
+        XCTAssertEqual(try rpc.modelIDs(), ["gpt-fixture", "lit-loop-apple"] + aliases)
+        for (index, alias) in ids.enumerated() {
+            let answer = root.appending(path: "answer-\(index).txt")
+            let status = try await Task.detached {
+                let environment = ["HOME": NSHomeDirectory(), "CODEX_HOME": root.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+                                   "OPENAI_API_KEY": "fixture-local-only"]
+                return try RuntimeCommand.run(URL(filePath: client), ["exec", "--ephemeral", "--skip-git-repo-check",
+                    "--sandbox", "read-only", "-C", root.path, "-m", alias, "-o", answer.path,
+                    "Say Hello in one short sentence."], log: .nullDevice, timeout: 90, environment: environment)
+            }.value
+            XCTAssertEqual(status, 0, alias)
+            let greeting = (try? String(contentsOf: answer, encoding: .utf8)) ?? ""
+            XCTAssertFalse(greeting.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, alias)
+            if aliases.contains(alias) { resident = alias }
+            for model in models {
+                XCTAssertEqual(state.codexStatus(for: model), model.alias == resident ? "Loaded" : "Available on demand")
+            }
+        }
+        await state.setCodexConnection(false)
+        XCTAssertFalse(state.linked)
+        XCTAssertNil(state.connectionActivity)
+        XCTAssertTrue(state.canChangeConnection)
+        await state.stop()
+    }
+
+    func testNativeBridgeWithInstalledCodex() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["LIT_LOOP_CODEX_PROBE"] == "1" else { throw XCTSkip("Opt-in live Codex test") }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let state = LoopState(defaults: defaults, integration: .init(support: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)))
+        if let path = env["LIT_LOOP_BRIDGE_MLX"] {
+            state.addModels([URL(filePath: path, directoryHint: .isDirectory)])
+        } else {
+            guard NativeModel.systemUnavailable == nil else { throw XCTSkip("System model unavailable") }
+            state.selectSystem()
+        }
+        state.savePort(Int.random(in: 30000...50000))
+        state.start()
+        while state.phase == .starting { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertEqual(state.phase, .running)
+        do {
+            try await state.testTools()
+            print("Codex completed the live tool check.")
+        } catch {
+            print("Codex check unavailable: \(error.localizedDescription)")
+        }
+        await state.stop()
+        XCTAssertEqual(state.phase, .stopped)
+    }
+}
+
+extension LocalModelTests {
+    @MainActor
+    func testLiveLlamaPickerSwitch() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let id = env["LIT_LOOP_LIVE_LLAMA"], let client = env["LIT_LOOP_CODEX_CLIENT"] else {
+            throw XCTSkip("Requires a running Llama App with the chosen GGUF model")
+        }
+        let runningApps = NSWorkspace.shared.runningApplications
+        let llamaOnly = runningApps.filter { $0.bundleIdentifier == CompanionApp.llama.bundleID }
+        let withoutLlama = runningApps.filter { $0.bundleIdentifier != CompanionApp.llama.bundleID }
+        XCTAssertTrue(CompanionApp.llama.isRunning(in: llamaOnly))
+        XCTAssertFalse(CompanionApp.ollama.isRunning(in: llamaOnly))
+        XCTAssertFalse(CompanionApp.llama.isRunning(in: withoutLlama))
+        XCTAssertEqual(CompanionApp.ollama.isRunning(in: withoutLlama), CompanionApp.ollama.isRunning(in: runningApps))
+        XCTAssertFalse(CompanionApp.ollama.isRunning(in: []))
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data().write(to: root.appending(path: "config.toml"))
+        try Data(#"{"OPENAI_API_KEY":"local-test"}"#.utf8).write(to: root.appending(path: "auth.json"))
+        try CodexIntegration.writeCatalog(alias: "gpt-fixture", name: "GPT", context: 4096, to: root.appending(path: "models_cache.json"))
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = LoopState(defaults: defaults, integration: .init(support: root.appending(path: "support"), codexHome: root))
+        await state.setCodexConnection(true)
+        addTeardownBlock { @MainActor in await state.setCodexConnection(false) }
+        let exe = URL(filePath: client)
+        func modelIDs() throws -> [String] {
+            let rpc = try CodexRPC(executable: exe, home: root)
+            defer { rpc.close() }
+            return try rpc.modelIDs()
+        }
+        let original = try modelIDs()
+        let alias = "llama.cpp/" + id
+        await state.requestPickerChange(.llama(true), confirm: { _ in false }, restart: { XCTFail("Cancelled") })
+        XCTAssertEqual(try modelIDs(), original)
+        await state.requestPickerChange(.llama(true), confirm: { _ in true }, restart: {})
+        XCTAssertTrue(state.llamaEnabled, state.notice ?? "")
+        XCTAssertTrue(try modelIDs().contains(alias))
+        let output = root.appending(path: "answer.txt")
+        let status = try await Task.detached {
+            try RuntimeCommand.run(exe, ["exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
+                "-C", root.path, "-m", alias, "-o", output.path, "Reply with a short greeting."],
+                log: .nullDevice, timeout: 90,
+                environment: ["CODEX_HOME": root.path, "HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin", "OPENAI_API_KEY": "local-test"])
+        }.value
+        XCTAssertEqual(status, 0)
+        XCTAssertFalse((try String(contentsOf: output, encoding: .utf8)).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        await state.requestPickerChange(.llama(false), confirm: { _ in true }, restart: {})
+        XCTAssertFalse(state.llamaEnabled)
+        XCTAssertEqual(try modelIDs(), original)
+    }
+}

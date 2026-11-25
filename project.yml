@@ -1,0 +1,119 @@
+name: Lit Loop
+options:
+  createIntermediateGroups: true
+  deploymentTarget:
+    macOS: "15.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+packages:
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.1
+  zstd:
+    url: https://github.com/facebook/zstd.git
+    revision: f8745da6ff1ad1e7bab384bd1f9d742439278e99
+  async-http-client:
+    url: https://github.com/swift-server/async-http-client.git
+    exactVersion: 1.37.0
+  hummingbird:
+    url: https://github.com/hummingbird-project/hummingbird
+    exactVersion: 2.27.1
+  mlx-swift-lm:
+    url: https://github.com/ml-explore/mlx-swift-lm
+    revision: 6759555f2bd8f18c242102d73d149efde9f2f2e0
+  swift-transformers:
+    url: https://github.com/huggingface/swift-transformers
+    exactVersion: 1.3.5
+targets:
+  Lit Loop:
+    type: application
+    platform: macOS
+    dependencies:
+      - package: Sparkle
+        product: Sparkle
+      - package: zstd
+        product: libzstd
+      - package: async-http-client
+        product: AsyncHTTPClient
+      - package: hummingbird
+        product: Hummingbird
+      - package: mlx-swift-lm
+        product: MLXFoundationModels
+      - package: mlx-swift-lm
+        product: MLXLLM
+      - package: mlx-swift-lm
+        product: MLXVLM
+      - package: mlx-swift-lm
+        product: MLXHuggingFace
+      - package: swift-transformers
+        product: Tokenizers
+    sources:
+      - path: Lit Loop
+      - path: LICENSE
+        buildPhase: resources
+      - path: Design/Lit Loop.icon
+        type: file
+        buildPhase: resources
+    postBuildScripts:
+      - name: Embed isolated speech runtime
+        script: /bin/sh "$SRCROOT/Support/embed-transcriber.sh"
+        inputFiles:
+          - "$(SRCROOT)/AudioHelper/Sources/Transcriber.swift"
+          - "$(SRCROOT)/AudioHelper/Resources/MLX-Audio-License.txt"
+          - "$(SRCROOT)/AudioHelper/LitTranscriber.xcodeproj/project.pbxproj"
+          - "$(SRCROOT)/AudioHelper/LitTranscriber.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+          - "$(SRCROOT)/Support/embed-transcriber.sh"
+        outputFiles:
+          - "$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/LitTranscriber.app/Contents/MacOS/LitTranscriber"
+    info:
+      path: Support/Info.plist
+      properties:
+        CFBundleDisplayName: "$(PRODUCT_NAME)"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        SUFeedURL: "https://raw.githubusercontent.com/thierryc/lit-loop/HEAD/appcast.xml"
+        SUPublicEDKey: "BK9Da4xJSp3Dhb9kabOsNccHWt/sw1X1Dlkrjhj9JJU="
+        SURequireSignedFeed: true
+        SUVerifyUpdateBeforeExtraction: true
+        SUEnableAutomaticChecks: true
+        SUAutomaticallyUpdate: false
+        SUScheduledCheckInterval: 86400
+        LSApplicationCategoryType: public.app-category.developer-tools
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: studio.litsquare.LitLocalLoop
+        PRODUCT_NAME: Lit Loop
+        MARKETING_VERSION: "1.2.0"
+        CURRENT_PROJECT_VERSION: "28"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "-"
+        ASSETCATALOG_COMPILER_APPICON_NAME: "Lit Loop"
+      configs:
+        Debug:
+          ENABLE_HARDENED_RUNTIME: NO
+        Release:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: "Developer ID Application"
+          DEVELOPMENT_TEAM: N9U29A4T8J
+    scheme:
+      gatherCoverageData: false
+      testTargets:
+        - Lit Loop Tests
+  Lit Loop Tests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [Tests]
+    dependencies:
+      - target: Lit Loop
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: studio.litsquare.LitLocalLoopTests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Lit Loop.app/Contents/MacOS/Lit Loop"
+        BUNDLE_LOADER: "$(TEST_HOST)"
