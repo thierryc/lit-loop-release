@@ -15,6 +15,8 @@ Under **Models → Discover**, filter by **Text**, **Coding**, **Vision**, **Aud
 | EmbeddingGemma 2 BF16 | Download the embedding model and its preprocessing files. Use **Show in Finder** to open the folder for use with the embedding runtime on its model card. |
 | Clef Flash 4-bit | Download the decision model, joint head, and MLX loader. Use the loader described on its model card to score choices. |
 
+See [Local model tests and feedback](docs/local-model-tests.md) for Codex file-read results and how to share your own.
+
 Downloadable models require Apple silicon and macOS 27 or later. Lit Loop runs Whisper in a bundled helper so the speech and language runtimes can use their pinned MLX dependencies independently.
 
 ### Choose a models folder
