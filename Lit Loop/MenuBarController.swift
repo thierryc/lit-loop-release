@@ -38,7 +38,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         header.toggle.target = self
         header.toggle.action = #selector(toggleLocalModels)
         localModels.view = header
-        localModels.title = "Codex"
+        localModels.title = CodexIntegration.displayName
         localModels.target = self
         localModels.action = #selector(toggleLocalModels)
         menu.addItem(localModels)
@@ -48,6 +48,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(.sectionHeader(title: "Lit Loop"))
         menu.addItem(withTitle: "Open Lit Loop", action: #selector(openWindow), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Models…", action: #selector(openModels), keyEquivalent: "").target = self
+        let browse = menu.addItem(withTitle: "Browse models", action: #selector(openModelCatalog), keyEquivalent: "")
+        browse.target = self
+        browse.subtitle = "Full catalog on the web"
+        browse.image = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil)
         menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Lit Loop", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q").target = NSApp
@@ -62,7 +66,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             localModels.isEnabled = state.canChangeConnection && (state.linked || state.hasChatModels)
             header.toggle.state = localModels.state
             header.toggle.isEnabled = localModels.isEnabled
-            header.toggle.toolTip = "Use local models in Codex"
             header.title.textColor = localModels.isEnabled ? .labelColor : .disabledControlTextColor
             let note = state.connectionActivity ?? ""
             if message.title != note {
@@ -115,6 +118,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         openWindow()
     }
 
+    @objc private func openModelCatalog() {
+        NSWorkspace.shared.open(URL(string: "https://thierryc.github.io/lit-loop-site/apple-mlx-models.html")!)
+    }
+
     @objc private func openSettings() {
         navigation.openSettings(in: openWindow)
     }
@@ -144,8 +151,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 @MainActor
 private final class ModelSwitchRow: NSView {
     let toggle = NSSwitch()
-    let title = NSTextField(labelWithString: "Codex")
-    private let detail = NSTextField(labelWithString: "Use local models in Codex")
+    let title = NSTextField(labelWithString: CodexIntegration.displayName)
+    private let detail = NSTextField(wrappingLabelWithString: CodexIntegration.integrationDescription)
     private let logo = NSImageView()
 
     init() {
@@ -158,24 +165,28 @@ private final class ModelSwitchRow: NSView {
         detail.textColor = .secondaryLabelColor
         detail.setAccessibilityElement(false)
         toggle.setAccessibilityHelp(detail.stringValue)
-        logo.image = NSImage(systemSymbolName: "terminal", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 23, weight: .regular))
+        toggle.toolTip = detail.stringValue
+        logo.image = NSImage(resource: .chatIntegrationLogo)
+        logo.contentTintColor = .labelColor
         logo.imageScaling = .scaleProportionallyUpOrDown
         logo.setAccessibilityElement(false)
-        for control in [title as NSView, toggle, logo, detail] {
+        let labels = NSStackView(views: [title, detail])
+        labels.orientation = .vertical
+        labels.alignment = .leading
+        labels.spacing = 1
+        for control in [labels as NSView, toggle, logo] {
             control.translatesAutoresizingMaskIntoConstraints = false
             addSubview(control)
         }
         NSLayoutConstraint.activate([
-            logo.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            logo.widthAnchor.constraint(equalToConstant: 28),
-            logo.heightAnchor.constraint(equalToConstant: 28),
+            logo.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            logo.widthAnchor.constraint(equalToConstant: 48),
+            logo.heightAnchor.constraint(equalToConstant: 48),
             logo.centerYAnchor.constraint(equalTo: centerYAnchor),
-            title.leadingAnchor.constraint(equalTo: logo.trailingAnchor, constant: 10),
-            title.bottomAnchor.constraint(equalTo: centerYAnchor),
-            detail.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            detail.topAnchor.constraint(equalTo: centerYAnchor, constant: 1),
-            detail.trailingAnchor.constraint(lessThanOrEqualTo: toggle.leadingAnchor, constant: -8),
-            title.trailingAnchor.constraint(lessThanOrEqualTo: toggle.leadingAnchor, constant: -8),
+            labels.leadingAnchor.constraint(equalTo: logo.trailingAnchor, constant: 2),
+            labels.centerYAnchor.constraint(equalTo: centerYAnchor),
+            labels.trailingAnchor.constraint(equalTo: toggle.leadingAnchor, constant: -8),
+            detail.widthAnchor.constraint(equalTo: labels.widthAnchor),
             toggle.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
             toggle.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])

@@ -2,6 +2,10 @@
 
 **Normal disconnect.** Finish active tasks, open Lit Loop → Apps and disconnect ChatGPT, then restart the client when prompted. Start a new chat and check the picker. Keep Lit Loop installed until you have disconnected. Deleting the app bundle alone can leave Codex pointing at a stopped local server.
 
+## If Codex points at a stopped Lit Loop
+
+Reopen Lit Loop on the same Mac and with the same Codex home. It reads its recovery receipt at startup. If it still owns both shared-picker settings, it reopens the same loopback address. After an ordinary quit or update, retry the turn once Lit Loop has reopened. A request in progress when Lit Loop quits can be interrupted. Open Apps to check the connection. To return to your previous setup, choose **Disconnect** in Apps. If startup recovery fails or the app is unavailable, follow **Manual recovery** below.
+
 ## What Connect writes
 
 Lit Loop starts the installed Codex executable’s app-server, requests the user configuration layer with `config/read`, and sends `config/batchWrite` edits against the version and file path Codex reported. This is usually `~/.codex/config.toml`. A custom Codex home, managed settings or a selected profile can change the effective configuration. Inspect the **user** file for the client you connected. Project and policy files can take precedence.
@@ -36,7 +40,7 @@ The receipt is `~/Library/Application Support/Lit Local Loop/codex-restore.json`
 
 **Missing or unreadable receipt.** Use the pre-connection snapshot or a trusted system backup to compare the affected keys. If you know you previously used stock defaults, remove only the two shared-mode overrides or the dedicated provider settings that you can identify as Lit Loop’s. If your previous endpoint or profile is uncertain, preserve the file and recover the original values from its owner. Replacing the whole TOML with an older copy can discard intervening edits. The generated catalog can be regenerated. Codex login data, chat history and model downloads are unnecessary for this repair.
 
-**Editing your own provider or catalog.** Disconnect first. Make the change in your user TOML, then restart and verify Codex before reconnecting. Edits to Lit Loop’s generated catalog can be overwritten on refresh. The standalone server’s endpoint, access token and model ID are available in Settings → Network while it runs. Treat that access token as a secret. The shared picker’s port and URL change across connections. [Codex integration implementation](../Lit%20Loop/CodexIntegration.swift)
+**Editing your own provider or catalog.** Disconnect first. Make the change in your user TOML, then restart and verify Codex before reconnecting. Edits to Lit Loop’s generated catalog can be overwritten on refresh. The standalone server’s endpoint, access token and model ID are available in Settings → Network while it runs. Treat that access token as a secret. The shared picker keeps its address across restarts. Disconnecting and connecting again creates a new address. [Codex integration implementation](../Lit%20Loop/CodexIntegration.swift)
 
 ### Example of a manually owned standalone connection
 

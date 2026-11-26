@@ -4,6 +4,29 @@ import XCTest
 
 @MainActor
 final class ModelLibraryTests: XCTestCase {
+    func testDownloadURLsMatchOnlyPinnedQwenModels() throws {
+        let entries = CatalogModel.all.filter(\.recommendedForPicker)
+        XCTAssertEqual(entries.count, 3)
+        for entry in entries {
+            let link = "litloop://download?repo=\(entry.repository)&revision=\(entry.revision)"
+            XCTAssertEqual(try CatalogModel.model(forDownloadURL: XCTUnwrap(URL(string: link))).id, entry.id)
+        }
+
+        let entry = try XCTUnwrap(entries.first)
+        let base = "litloop://download?repo=\(entry.repository)"
+        let valid = base + "&revision=" + entry.revision
+        for link in [base, base + "&revision=main", base + "&revision=" + entries[1].revision,
+                     valid + "&repo=another/model", valid + "#fragment",
+                     valid.replacingOccurrences(of: "download?", with: "download/other?"),
+                     valid.replacingOccurrences(of: "download?", with: "user@download?"),
+                     valid.replacingOccurrences(of: entry.repository, with: "https://example.com/model")] {
+            XCTAssertThrowsError(try CatalogModel.model(forDownloadURL: XCTUnwrap(URL(string: link))), link)
+        }
+        let other = try XCTUnwrap(CatalogModel.all.first { !$0.recommendedForPicker })
+        let otherLink = "litloop://download?repo=\(other.repository)&revision=\(other.revision)"
+        XCTAssertThrowsError(try CatalogModel.model(forDownloadURL: XCTUnwrap(URL(string: otherLink))))
+    }
+
     func testHuggingFaceLinksResolveTheRepositoryAndRevision() async throws {
         let home = "https://huggingface.co/mlx-community/Qwen2.5-0.5B-Instruct-4bit"
         let link = try HuggingFaceModelLink("  " + home + "/tree/main?tab=files\n")
@@ -36,11 +59,378 @@ final class ModelLibraryTests: XCTestCase {
         XCTAssertEqual(model.downloadBytes, 104)
         XCTAssertEqual(model.files.first?.checksum, .gitBlob(hash))
         XCTAssertEqual(model.files.last?.checksum, .sha256(weights))
+        let pinned = try HuggingFaceModelLink("https://huggingface.co/acme/model/tree/" + String(repeating: "b", count: 40))
+        XCTAssertThrowsError(try pinned.manifest(from: JSONSerialization.data(withJSONObject: metadata)))
         metadata["tags"] = ["gguf"]
         XCTAssertThrowsError(try resolve())
         metadata["tags"] = ["mlx"]
         metadata["siblings"] = []
         XCTAssertThrowsError(try resolve())
+    }
+
+    func testHubCacheUsesConfiguredDirectory() {
+        let paths = ["HF_HUB_CACHE": "/modern", "HUGGINGFACE_HUB_CACHE": "/legacy",
+                     "HF_HOME": "/home/hf", "XDG_CACHE_HOME": "/xdg"]
+        var environment = paths
+        for (key, expected) in [("HF_HUB_CACHE", "/modern"), ("HUGGINGFACE_HUB_CACHE", "/legacy"),
+                                ("HF_HOME", "/home/hf/hub"), ("XDG_CACHE_HOME", "/xdg/huggingface/hub")] {
+            XCTAssertEqual(HuggingFaceCache.hubDirectory(environment: environment).path, expected)
+            environment[key] = nil
+        }
+        XCTAssertEqual(HuggingFaceCache.hubDirectory(environment: [:]).path,
+                       URL.homeDirectory.appending(path: ".cache/huggingface/hub").path)
+    }
+
+    func testCacheVerifiesRequiredFilesAndKeepsSharedBlobsOnRemoval() async throws {
+        guard NativeModel.supportsMLX else { throw XCTSkip("Requires Apple MLX support") }
+        let fm = FileManager.default
+        let root = try folder(fm.temporaryDirectory, UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let hub = try folder(root, "hub")
+        let repo = try folder(hub, "models--example--tiny")
+        let blobs = try folder(repo, "blobs")
+        let revision = String(repeating: "a", count: 40)
+        let snapshot = try folder(repo, "snapshots/" + revision)
+        let other = try folder(repo, "snapshots/" + String(repeating: "b", count: 40))
+        let files = [CatalogModel.File("config.json", 2, checksum: .gitBlob("9e26dfeeb6e641a33dae4961196235bdb965b21b")),
+                     .init("tokenizer.json", 2, checksum: .gitBlob("9e26dfeeb6e641a33dae4961196235bdb965b21b")),
+                     .init("model.safetensors", 3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+                     .init("1_Pooling/config.json", 2, checksum: .gitBlob("9e26dfeeb6e641a33dae4961196235bdb965b21b"))]
+        let model = CatalogModel(id: "qwen25-05b-mlx", name: "Test snapshot", categories: [.text], variant: "",
+                                 purpose: "", repository: "example/tiny", revision: revision, files: files,
+                                 estimatedAt4K: nil, estimatedAt8K: nil)
+        let blob = blobs.appending(path: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        let blobLink = "../../blobs/" + blob.lastPathComponent
+        let weight = snapshot.appending(path: "model.safetensors")
+        for directory in [snapshot, other] {
+            _ = try folder(directory, "1_Pooling")
+            for name in ["config.json", "tokenizer.json", "1_Pooling/config.json"] {
+                try Data("{}".utf8).write(to: directory.appending(path: name))
+            }
+            try fm.createSymbolicLink(atPath: directory.appending(path: "model.safetensors").path,
+                                      withDestinationPath: blobLink)
+        }
+        let validWeights = Data("abc".utf8)
+        func lookup() async throws -> LocalModel? {
+            try await HuggingFaceCache.verifiedModel(model, hub: hub, modelsFolder: nil)
+        }
+
+        var hit = try await lookup()
+        XCTAssertNil(hit, "Dangling weight links must miss")
+        try Data("xyz".utf8).write(to: blob)
+        hit = try await lookup()
+        XCTAssertNil(hit, "Same-size corruption must miss")
+        try validWeights.write(to: blob)
+        let nested = snapshot.appending(path: "1_Pooling/config.json")
+        try fm.removeItem(at: nested)
+        hit = try await lookup()
+        XCTAssertNil(hit, "Only the other revision has a complete manifest")
+        try Data("[]".utf8).write(to: nested)
+        hit = try await lookup()
+        XCTAssertNil(hit, "A same-size Git blob with the wrong hash must miss")
+        try Data("{}".utf8).write(to: nested)
+        let outside = root.appending(path: "outside")
+        try validWeights.write(to: outside)
+        try fm.removeItem(at: weight)
+        try fm.createSymbolicLink(at: weight, withDestinationURL: outside)
+        hit = try await lookup()
+        XCTAssertNil(hit, "A link to another location must miss even if the bytes match")
+        try fm.removeItem(at: weight)
+        try fm.createSymbolicLink(atPath: weight.path, withDestinationPath: blobLink)
+        hit = try await lookup()
+        XCTAssertEqual(hit?.file.path, snapshot.resolvingSymlinksInPath().path)
+
+        // Current Hub clients add a second symlink from the repo blob to a shared Xet object.
+        let xetHash = String(repeating: "c", count: 64)
+        let shard = try folder(hub, "blobs/cc")
+        let sharedBlob = shard.appending(path: xetHash)
+        try fm.moveItem(at: blob, to: sharedBlob)
+        try fm.createSymbolicLink(atPath: blob.path, withDestinationPath: "../../blobs/cc/" + xetHash)
+        hit = try await lookup()
+        XCTAssertNil(hit, "An unmarked top-level blobs directory is not a shared store")
+        try Data("1\n".utf8).write(to: hub.appending(path: "blobs/.huggingface-shared-blobs"))
+        hit = try await lookup()
+        XCTAssertNotNil(hit)
+        try fm.removeItem(at: sharedBlob)
+        try fm.createSymbolicLink(at: sharedBlob, withDestinationURL: outside)
+        hit = try await lookup()
+        XCTAssertNil(hit, "A shared blob that resolves outside the cache must miss")
+        try fm.removeItem(at: sharedBlob)
+        try validWeights.write(to: sharedBlob)
+        hit = try await lookup()
+
+        for selected in [repo, hub, root] {
+            let selectedHit = try await HuggingFaceCache.verifiedModel(model, hub: root.appending(path: "empty"),
+                                                                      modelsFolder: selected)
+            XCTAssertEqual(selectedHit?.file.path, hit?.file.path)
+        }
+        let downloadRoot = root.appending(path: "Downloads", directoryHint: .isDirectory)
+        func launch() -> LoopState {
+            LoopState(defaults: defaults, integration: .init(support: root.appending(path: "support"), codexHome: root),
+                      defaultModelDirectory: downloadRoot, hubCacheDirectory: hub, findHubCLI: { nil })
+        }
+        let state = launch()
+        XCTAssertFalse(state.saveDownloadsToHub)
+        state.addModels([snapshot])
+        let imported = try XCTUnwrap(state.models.first)
+        state.install(model)
+        XCTAssertEqual(state.downloads[model.id], .checkingCache)
+        while state.downloadingID != nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNil(state.downloads[model.id])
+        XCTAssertEqual(state.models.count, 1)
+        XCTAssertEqual(state.selectedID, imported.id)
+        let relaunched = launch()
+        let shared = try XCTUnwrap(relaunched.models.first)
+        XCTAssertEqual(shared.alias, imported.alias)
+        XCTAssertFalse(shared.isManaged)
+        XCTAssertTrue(relaunched.isInstalled(model))
+        XCTAssertThrowsError(try ModelDownloads.trash(shared, managedRoots: [snapshot.deletingLastPathComponent()]))
+        relaunched.setSaveDownloadsToHub(true)
+        XCTAssertTrue(launch().saveDownloadsToHub)
+        XCTAssertEqual(relaunched.models.first?.file, shared.file)
+        XCTAssertEqual(relaunched.selectedID, shared.id)
+        try fm.removeItem(at: nested)
+        await relaunched.refreshModelLibrary()
+        XCTAssertFalse(relaunched.isInstalled(model))
+        XCTAssertTrue(relaunched.unavailableLabel(for: shared).contains("Download"))
+        relaunched.install(model)
+        while relaunched.downloadingID != nil { try await Task.sleep(for: .milliseconds(10)) }
+        guard case .offerModelFolder = relaunched.downloads[model.id] else { return XCTFail("Missing CLI should offer a choice") }
+        XCTAssertFalse(fm.fileExists(atPath: downloadRoot.path))
+        try Data("{}".utf8).write(to: nested)
+        relaunched.install(model)
+        while relaunched.downloadingID != nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(relaunched.models.map(\.alias), [shared.alias])
+        XCTAssertNil(relaunched.downloads[model.id])
+        relaunched.remove(shared)
+        XCTAssertFalse(relaunched.isInstalled(model))
+        XCTAssertEqual(try Data(contentsOf: weight), validWeights)
+        XCTAssertEqual(try Data(contentsOf: other.appending(path: "model.safetensors")), validWeights)
+        XCTAssertFalse(fm.fileExists(atPath: downloadRoot.path))
+
+        relaunched.install(model)
+        relaunched.cancelDownload()
+        while relaunched.downloadingID != nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(relaunched.isInstalled(model))
+        XCTAssertNil(relaunched.downloads[model.id])
+        relaunched.install(model)
+        while relaunched.downloadingID != nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(relaunched.isInstalled(model))
+        XCTAssertEqual(defaults.stringArray(forKey: "models.hiddenReferences"), [])
+    }
+
+    func testHubDownloadCanBeCancelledAfterTheChildStarts() async throws {
+        let fm = FileManager.default
+        let root = try folder(fm.temporaryDirectory, UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let hub = try folder(root, "Hub with spaces")
+        let marker = root.appending(path: "started")
+        let cli = root.appending(path: "hf")
+        try "#!/bin/sh\ntouch \"${0%/*}/started\"\nexec /bin/sleep 60\n".write(to: cli, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+        let model = try XCTUnwrap(CatalogModel.all.first)
+        let task = Task { try await HuggingFaceCache.download(model, hub: hub, executable: cli) }
+        defer { task.cancel() }
+        for _ in 0..<250 {
+            if fm.fileExists(atPath: marker.path) { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(fm.fileExists(atPath: marker.path))
+        let cancelled = ContinuousClock.now
+        task.cancel()
+        do { _ = try await task.value; XCTFail("Cancelled download was accepted") }
+        catch is CancellationError {}
+        XCTAssertLessThan(cancelled.duration(to: .now), .seconds(5))
+    }
+
+    func testFolderDiscoverySkipsUnverifiedHubDownloadsAcrossLaunches() async throws {
+        let fm = FileManager.default
+        let root = try folder(fm.temporaryDirectory, UUID().uuidString)
+        let hub = try folder(root, "Shared cache")
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite); try? fm.removeItem(at: root) }
+        func launch() -> LoopState {
+            LoopState(defaults: defaults, integration: .init(support: root.appending(path: "support"), codexHome: root),
+                      defaultModelDirectory: hub, hubCacheDirectory: hub, findHubCLI: { nil })
+        }
+        let state = launch()
+        let model = try XCTUnwrap(state.recommended.first)
+        state.setSaveDownloadsToHub(true)
+        state.install(model)
+        while state.downloadingID != nil { try await Task.sleep(for: .milliseconds(10)) }
+        let snapshot = HuggingFaceCache.snapshotDirectory(model, hub: hub)
+        try fm.createDirectory(at: snapshot, withIntermediateDirectories: true)
+        try fixture(snapshot)
+        let restored = launch()
+        await restored.refreshModelLibrary()
+        XCTAssertTrue(restored.models.isEmpty, "Folder discovery must not register an unverified partial download")
+        XCTAssertFalse(restored.isInstalled(model))
+    }
+
+    func testDisconnectedHubOffersOneTimeFolderChoice() async throws {
+        let fm = FileManager.default
+        let root = try folder(fm.temporaryDirectory, UUID().uuidString)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite); try? fm.removeItem(at: root) }
+        let hub = URL(filePath: "/Volumes/" + UUID().uuidString + "/Hub cache")
+        let state = LoopState(defaults: defaults, integration: .init(support: root.appending(path: "support"), codexHome: root),
+                              defaultModelDirectory: root, hubCacheDirectory: hub, findHubCLI: { URL(filePath: "/usr/bin/false") })
+        let external = try folder(root, "External")
+        try state.setModelDirectory(external)
+        await state.refreshModelLibrary()
+        try fm.removeItem(at: external)
+        await state.retryModelDirectory()
+        state.setSaveDownloadsToHub(true)
+        let model = try XCTUnwrap(state.recommended.first)
+        state.install(model)
+        while state.downloadingID != nil { try await Task.sleep(for: .milliseconds(10)) }
+        guard case .offerModelFolder(let reason, _) = state.downloads[model.id] else { return XCTFail("Expected a choice") }
+        XCTAssertTrue(reason.contains("drive"))
+        XCTAssertFalse(fm.fileExists(atPath: hub.path))
+        state.useModelFolder(for: model)
+        while state.downloadingID != nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(state.downloads[model.id], state.modelDirectoryIssue.map { .failed($0) })
+        XCTAssertFalse(fm.fileExists(atPath: external.path))
+        XCTAssertTrue(state.saveDownloadsToHub)
+        XCTAssertTrue(state.models.isEmpty)
+    }
+
+    func testLiveSharedDownloadLeavesSnapshotForOfflineClient() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["LIT_LOOP_TEST_SHARED_HUB_ROOT"], let python = env["LIT_LOOP_TEST_HUB_PYTHON"] else {
+            throw XCTSkip("Provide a temporary test directory and a Python with huggingface_hub for the cross-client download test.")
+        }
+        do {
+            try await exerciseSharedDownload(at: URL(filePath: path), python: URL(filePath: python))
+        } catch {
+            XCTFail("Shared download verification failed: \(error)")
+        }
+    }
+
+    private func exerciseSharedDownload(at directory: URL, python: URL) async throws {
+        let root = try folder(directory, UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let hub = root.appending(path: "Hub cache with spaces")
+        let local = root.appending(path: "Lit Loop downloads")
+        let state = LoopState(defaults: defaults, integration: .init(support: root.appending(path: "support"), codexHome: root),
+                              defaultModelDirectory: local, hubCacheDirectory: hub)
+        state.setSaveDownloadsToHub(true)
+        let repo = "mlx-community/SmolLM2-135M-Instruct-8bit"
+        let revision = "0f0d9b8218915bc34d401e1a340b8c049d300d5e"
+        // Simulate an interrupted or selective Hub download. Lit Loop fetches the missing files.
+        let seed = """
+        from huggingface_hub import hf_hub_download
+        import sys
+        repo, rev, hub = sys.argv[1:]
+        print(hf_hub_download(repo, "config.json", revision=rev, cache_dir=hub))
+        """
+        func runPython(_ script: String, _ arguments: [String]) async throws -> String {
+            try await Task.detached {
+                let output = root.appending(path: "client-output.txt")
+                let log = try LoopPaths.openLog(output)
+                defer { try? log.close() }
+                var environment = ProcessInfo.processInfo.environment
+                environment["HF_HOME"] = root.appending(path: "Python client home").path
+                environment["HF_HUB_DISABLE_IMPLICIT_TOKEN"] = "1"
+                let status = try RuntimeCommand.run(python, ["-c", script] + arguments, log: log, timeout: 120,
+                                                    environment: environment)
+                let text = try String(contentsOf: output, encoding: .utf8)
+                guard status == 0 else { throw LoopError("Python exited with status \(status). " + String(text.suffix(2000))) }
+                return text
+            }.value
+        }
+        _ = try await runPython(seed, [repo, revision, hub.path])
+        let snapshot = hub.appending(path: "models--mlx-community--SmolLM2-135M-Instruct-8bit/snapshots/" + revision)
+        let config = snapshot.appending(path: "config.json").resolvingSymlinksInPath()
+        let configInode = try XCTUnwrap(ModelDirectory.fileNumber(config))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: snapshot.appending(path: "model.safetensors").path))
+        try await state.downloadFromLink("https://huggingface.co/" + repo + "/tree/" + revision)
+        while state.downloadingID != nil { try await Task.sleep(for: .milliseconds(100)) }
+        let entry = try XCTUnwrap(state.linkedDownload)
+        XCTAssertNil(state.downloads[entry.id])
+        let installed = try XCTUnwrap(state.models.first)
+        XCTAssertTrue(installed.isSharedSnapshot && !installed.isManaged)
+        XCTAssertEqual(installed.file.lastPathComponent, revision)
+        XCTAssertEqual(ModelDirectory.fileNumber(installed.file.appending(path: "config.json").resolvingSymlinksInPath()), configInode)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: installed.file.appending(path: "README.md").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: local.path))
+        let script = """
+        import os, sys
+        os.environ["HF_HUB_OFFLINE"] = "1"
+        from pathlib import Path
+        from huggingface_hub import snapshot_download
+        repo, revision, cache, expected, mode, *required = sys.argv[1:]
+        path = Path(snapshot_download(repo, revision=revision, cache_dir=cache,
+                                      allow_patterns=required, local_files_only=True))
+        assert path.samefile(expected)
+        if mode == "load":
+            import mlx.core as mx
+            from mlx_lm import load
+            model, tokenizer = load(str(path))
+            ids = tokenizer.encode("Hello")
+            logits = model(mx.array([ids]))
+            mx.eval(logits)
+            assert logits.shape[1] == len(ids)
+            print("MLX forward pass complete")
+        print("Offline snapshot:", path.name)
+        """
+        func checkOtherClient() async throws {
+            let load = ProcessInfo.processInfo.environment["LIT_LOOP_TEST_MLX_PYTHON_LOAD"] == "1"
+            let args = [repo, revision, hub.path, installed.file.path, load ? "load" : "resolve"] + entry.files.map(\.name)
+            let output = try await runPython(script, args)
+            XCTAssertTrue(output.contains("Offline snapshot: " + revision), output)
+            if load {
+                XCTAssertTrue(output.contains("MLX forward pass complete"), output)
+            }
+        }
+        try await checkOtherClient()
+        state.remove(installed)
+        XCTAssertTrue(state.models.isEmpty)
+        try await checkOtherClient()
+    }
+
+    func testPinnedHuggingFaceLinkReusesRealCacheAcrossLaunches() async throws {
+        guard let hubPath = ProcessInfo.processInfo.environment["LIT_LOOP_TEST_CACHED_MODEL_HUB"] else {
+            throw XCTSkip("Provide a Hub cache containing the pinned Qwen2.5 0.5B snapshot.")
+        }
+        let root = try folder(FileManager.default.temporaryDirectory, UUID().uuidString)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: root) }
+        let hub = URL(filePath: hubPath, directoryHint: .isDirectory)
+        let destination = root.appending(path: "Unused", directoryHint: .isDirectory)
+        func launch() -> LoopState {
+            LoopState(defaults: defaults, integration: .init(support: root.appending(path: "support"), codexHome: root),
+                      defaultModelDirectory: destination, hubCacheDirectory: hub)
+        }
+        let state = launch()
+        let external = try folder(root, "External")
+        try state.setModelDirectory(external)
+        await state.refreshModelLibrary()
+        try FileManager.default.removeItem(at: external)
+        await state.retryModelDirectory()
+        XCTAssertNotNil(state.modelDirectoryIssue)
+        let entry = try XCTUnwrap(CatalogModel.all.first { $0.id == "qwen25-05b-mlx" })
+        let url = entry.repositoryURL.appending(path: "tree/" + entry.revision)
+        try await state.downloadFromLink(url.absoluteString)
+        while state.downloadingID != nil { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertNil(state.downloads[entry.id])
+        let restored = launch()
+        let shared = try XCTUnwrap(restored.models.first)
+        XCTAssertEqual(shared.file.lastPathComponent, entry.revision)
+        XCTAssertTrue(shared.isAvailable)
+        XCTAssertFalse(shared.isManaged)
+        XCTAssertEqual(shared.catalogID, entry.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: external.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
     }
 
     func testLiveHuggingFaceLinkInstallsAndRecovers() async throws {
@@ -53,7 +443,7 @@ final class ModelLibraryTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let state = LoopState(defaults: defaults, integration: .init(support: root.appending(path: "support"), codexHome: root),
-                              defaultModelDirectory: root)
+                              defaultModelDirectory: root, hubCacheDirectory: root.appending(path: "isolated-hub"))
         let selected = state.selectedID
         do {
             try await state.downloadFromLink("invalid link")
@@ -243,6 +633,45 @@ final class ModelLibraryTests: XCTestCase {
         XCTAssertEqual(restored.mlxModels.map(\.alias), [speech.alias])
     }
 
+    func testRestoreDefaultModelDirectoryPreservesLibraryAcrossLaunches() async throws {
+        let root = try folder(FileManager.default.temporaryDirectory, UUID().uuidString)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let defaultFolder = root.appending(path: "Default/Models", directoryHint: .isDirectory)
+        let custom = try folder(root, "Custom")
+        let imported = try folder(custom, "My Model")
+        try fixture(imported)
+        func launch() -> LoopState {
+            LoopState(defaults: defaults, integration: .init(support: root.appending(path: "support"), codexHome: root),
+                      defaultModelDirectory: defaultFolder)
+        }
+        let state = launch()
+        XCTAssertFalse(state.canRestoreDefaultModelDirectory)
+        try state.setModelDirectory(custom)
+        await state.refreshModelLibrary()
+        XCTAssertTrue(state.canRestoreDefaultModelDirectory)
+        let id = try XCTUnwrap(state.models.first?.id)
+
+        try state.setModelDirectory(state.defaultModelDirectory)
+        XCTAssertEqual(state.modelDirectory, defaultFolder)
+        XCTAssertFalse(state.canRestoreDefaultModelDirectory)
+        await state.refreshModelLibrary()
+        let relaunched = launch()
+        await relaunched.refreshModelLibrary()
+        XCTAssertEqual(relaunched.modelDirectory, defaultFolder)
+        XCTAssertFalse(relaunched.canRestoreDefaultModelDirectory)
+        XCTAssertNil(relaunched.modelDirectoryIssue)
+        XCTAssertTrue(relaunched.managedModelRoots.map { $0.resolvingSymlinksInPath() }
+            .contains(ModelDirectory.managedRoot(in: custom, defaultRoot: defaultFolder).resolvingSymlinksInPath()))
+        let saved = try XCTUnwrap(relaunched.models.first { $0.id == id })
+        XCTAssertEqual(saved.file.resolvingSymlinksInPath(), imported.resolvingSymlinksInPath())
+        XCTAssertTrue(saved.isAvailable)
+    }
+
     func testUnavailableFolderCannotBecomeAnEmptyReplacement() async throws {
         let root = try folder(FileManager.default.temporaryDirectory, UUID().uuidString)
         let defaultsID = UUID().uuidString
@@ -252,14 +681,28 @@ final class ModelLibraryTests: XCTestCase {
             try? FileManager.default.removeItem(at: root)
         }
         let first = try folder(root, "External")
-        let state = LoopState(defaults: defaults, integration: .init(support: root.appending(path: "support"), codexHome: root))
+        let defaultFolder = root.appending(path: "Default", directoryHint: .isDirectory)
+        let state = LoopState(defaults: defaults, integration: .init(support: root.appending(path: "support"), codexHome: root),
+                              defaultModelDirectory: defaultFolder, hubCacheDirectory: root.appending(path: "isolated-hub"))
         try state.setModelDirectory(first)
         await state.refreshModelLibrary()
         try FileManager.default.removeItem(at: first)
         await state.retryModelDirectory()
         XCTAssertNotNil(state.modelDirectoryIssue)
         XCTAssertFalse(FileManager.default.fileExists(atPath: first.path))
-        XCTAssertFalse(state.mayInstall(try XCTUnwrap(CatalogModel.all.first)))
+        if let model = state.recommended.first {
+            XCTAssertTrue(state.mayInstall(model))
+            state.install(model)
+            while state.downloadingID != nil { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(state.downloads[model.id], state.modelDirectoryIssue.map { .failed($0) })
+            XCTAssertFalse(FileManager.default.fileExists(atPath: first.path))
+        }
+        XCTAssertTrue(state.canRestoreDefaultModelDirectory)
+        try state.setModelDirectory(defaultFolder)
+        XCTAssertFalse(state.canRestoreDefaultModelDirectory)
+        XCTAssertEqual(state.modelDirectory, defaultFolder)
+        XCTAssertNil(state.modelDirectoryIssue)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: first.path))
         let replacement = try folder(root, "Replacement")
         try state.setModelDirectory(replacement)
         await state.refreshModelLibrary()
@@ -346,7 +789,7 @@ final class ModelLibraryTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: root) }
         let state = LoopState(defaults: defaults, integration: .init(support: root.appending(path: "support"), codexHome: root),
-                              defaultModelDirectory: root)
+                              defaultModelDirectory: root, hubCacheDirectory: root.appending(path: "isolated-hub"))
         let selection = state.selectedID
         for category in [CatalogModel.Category.embedding, .decision] {
             let entry = try XCTUnwrap(state.recommended.first { $0.categories.contains(category) })
@@ -364,6 +807,9 @@ final class ModelLibraryTests: XCTestCase {
                 XCTAssertEqual(values.fileSize, Int(file.bytes), file.name)
             }
             // Release the weights before downloading the next model.
+            guard installed.isManaged, installed.file.deletingLastPathComponent().path == root.path else {
+                XCTFail("Refusing to remove files outside the temporary download library"); return
+            }
             try FileManager.default.removeItem(at: installed.file)
         }
     }

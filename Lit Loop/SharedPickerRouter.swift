@@ -33,7 +33,6 @@ struct SharedPickerRouter: Sendable {
     }
 
     let routing: RoutingTable
-    private let prefix = "/" + UUID().uuidString.lowercased() + "/v1"
 
     init(runtime: URL, runtimeKey: String, routes: Routes) {
         self.runtime = runtime
@@ -52,17 +51,33 @@ struct SharedPickerRouter: Sendable {
         }
     }
 
-    func start() async throws -> Listener {
+    func start(resuming endpoint: URL? = nil) async throws -> Listener {
+        let prefix: String
+        let port: Int
+        if let endpoint {
+            let components = endpoint.pathComponents
+            guard let savedPort = endpoint.port, (1024...65535).contains(savedPort),
+                  components.count == 3, components[2] == "v1",
+                  let token = UUID(uuidString: components[1]),
+                  endpoint.absoluteString == "http://127.0.0.1:\(savedPort)/\(token.uuidString.lowercased())/v1" else {
+                throw LoopError("Lit Loop’s saved Codex address is invalid. Disconnect and reconnect to create a new address.")
+            }
+            prefix = endpoint.path
+            port = savedPort
+        } else {
+            prefix = "/" + UUID().uuidString.lowercased() + "/v1"
+            port = 0
+        }
         let (ports, ready) = AsyncThrowingStream<Int, Error>.makeStream()
         let task = Task {
             let client = HTTPClient(eventLoopGroupProvider: .singleton, configuration: .init(redirectConfiguration: .disallow))
             let router = Router()
             for method in [HTTPRequest.Method.post, .get, .delete, .head] {
                 router.on(RouterPath(prefix + "/**"), method: method) { req, _ in
-                    try await forward(req, client: client)
+                    try await forward(req, client: client, prefix: prefix)
                 }
             }
-            let app = Application(router: router, configuration: .init(address: .hostname("127.0.0.1", port: 0))) { channel in
+            let app = Application(router: router, configuration: .init(address: .hostname("127.0.0.1", port: port))) { channel in
                 if let port = channel.localAddress?.port { ready.yield(port) }
                 ready.finish()
             }
@@ -82,7 +97,7 @@ struct SharedPickerRouter: Sendable {
         }
     }
 
-    private func forward(_ req: Request, client: HTTPClient) async throws -> Response {
+    private func forward(_ req: Request, client: HTTPClient, prefix: String) async throws -> Response {
         guard req.headers[.origin] == nil, req.head.authority?.hasPrefix("127.0.0.1:") == true else {
             return Response(status: .forbidden)
         }
@@ -115,7 +130,10 @@ struct SharedPickerRouter: Sendable {
         let routes = await routing.routes
         let local = model.map(routes.localModels.contains) ?? false
         let llamaModel = routes.llama?.models.first { $0.alias == model }
-        if (local || llamaModel != nil) && (suffix != "/responses" || req.method != .post) { return Response(status: .notImplemented) }
+        if local && (req.method != .post || !["/responses", "/responses/compact"].contains(suffix)) {
+            return Response(status: .notImplemented)
+        }
+        if llamaModel != nil && (suffix != "/responses" || req.method != .post) { return Response(status: .notImplemented) }
         guard let destination = local ? runtime : routes.upstream(for: model) else {
             return Response(status: .badRequest)
         }
@@ -133,9 +151,24 @@ struct SharedPickerRouter: Sendable {
                 outbound.headers.add(name: header.name.rawName, value: header.value)
             }
         }
-        if let llamaModel, var payload = jsonBody {
+        var companionBody: [String: Any]?
+        if (llamaModel != nil || destination == routes.ollama), suffix == "/responses",
+           req.method == .post, let jsonBody {
+            do {
+                companionBody = try CodexResponsesInput.normalizeDelegations(in: jsonBody)
+            } catch let error as CodexResponsesInput.UnreadableDelegation {
+                let data = try JSONSerialization.data(withJSONObject: [
+                    "error": ["code": CodexResponsesInput.UnreadableDelegation.code, "message": error.localizedDescription]
+                ])
+                return Response(status: .badRequest, headers: [.contentType: "application/json"],
+                                body: .init(byteBuffer: .init(bytes: data)))
+            }
+        }
+        if let llamaModel, var payload = companionBody ?? jsonBody {
             payload["model"] = llamaModel.name
             outbound.body = .bytes(ByteBuffer(bytes: try JSONSerialization.data(withJSONObject: payload)))
+        } else if let companionBody {
+            outbound.body = .bytes(ByteBuffer(bytes: try JSONSerialization.data(withJSONObject: companionBody)))
         } else if body.readableBytes > 0 {
             outbound.body = .bytes(body)
         }

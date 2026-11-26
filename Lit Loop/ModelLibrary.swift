@@ -159,6 +159,6 @@ struct ModelVolumeSnapshot {
 }
 
 struct ModelDirectorySelection: Codable, Equatable, Sendable {
-    var active: ModelDirectory
+    var active: ModelDirectory? // nil uses the app’s default download location.
     var previous: [ModelDirectory]
 }

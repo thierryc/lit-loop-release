@@ -3,6 +3,10 @@ options:
   deploymentTarget:
     macOS: "15.0"
 packages:
+  swift-transformers:
+    path: ../Dependencies/swift-transformers
+  swift-huggingface:
+    path: ../Dependencies/swift-huggingface
   mlx-audio-swift:
     url: https://github.com/Neywa-Labs/mlx-audio-swift.git
     revision: c7755e2504181a771941bb6f9f26ea79b3cdfce3
@@ -15,6 +19,10 @@ targets:
       - path: Resources
         buildPhase: resources
     dependencies:
+      - package: swift-transformers
+        product: Transformers
+      - package: swift-huggingface
+        product: HuggingFace
       - package: mlx-audio-swift
         product: MLXAudioSTT
       - package: mlx-audio-swift

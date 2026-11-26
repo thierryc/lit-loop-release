@@ -26,7 +26,7 @@ enum ModelDownloads {
                       let data = try? Data(contentsOf: entry.appending(path: receiptName)),
                       let receipt = try? JSONDecoder().decode(Receipt.self, from: data),
                       receipt.owner == owner, receipt.id == id,
-                      let model = try? LocalModel(file: entry, catalogID: receipt.catalogID, id: id) else { continue }
+                      let model = try? LocalModel(file: entry, catalogID: receipt.catalogID, id: id, ownsFiles: true) else { continue }
                 result.append(model)
             }
         }
@@ -34,7 +34,8 @@ enum ModelDownloads {
     }
 
     static func install(
-        _ model: CatalogModel, root: URL = Self.root, owner: UUID? = nil, progress: @escaping @Sendable (Double) -> Void
+        _ model: CatalogModel, root: URL = Self.root, owner: UUID? = nil, id: UUID = UUID(),
+        progress: @escaping @Sendable (Double) -> Void
     ) async throws -> LocalModel {
         let manager = FileManager.default
         if (try? root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
@@ -69,14 +70,13 @@ enum ModelDownloads {
         }
         try Task.checkCancellation()
         _ = try LocalModel(file: staging)
-        let id = UUID()
         if let owner {
             let receipt = Receipt(owner: owner, id: id, catalogID: model.id)
             try JSONEncoder().encode(receipt).write(to: staging.appending(path: receiptName), options: .atomic)
         }
         let destination = root.appending(path: id.uuidString, directoryHint: .isDirectory)
         try manager.moveItem(at: staging, to: destination)
-        return try LocalModel(file: destination, catalogID: model.id, id: id)
+        return try LocalModel(file: destination, catalogID: model.id, id: id, ownsFiles: true)
     }
 
     // The directory lock survives a rename and macOS releases it if the download process exits.

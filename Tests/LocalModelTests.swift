@@ -87,6 +87,9 @@ final class LocalModelTests: XCTestCase {
         state.savePort(Int.random(in: 30000...50000))
         state.selectSystem()
         await state.menuOpened()
+        await state.requestPickerChange(.connection(true), confirm: { _ in false }, restart: { XCTFail("Cancelled connect restarted the client") })
+        XCTAssertFalse(state.linked)
+        XCTAssertEqual(try String(contentsOf: root.appending(path: "config.toml"), encoding: .utf8), "")
         var restarts = 0
         await state.requestPickerChange(.connection(true), confirm: { _ in true }, restart: { restarts += 1 })
         XCTAssertTrue(state.managesCompanionModels, state.notice ?? "")
@@ -286,6 +289,7 @@ final class LocalModelTests: XCTestCase {
         try await select(.settings)
         await fulfillment(of: [started], timeout: 2)
         try await select(.apps)
+        try await select(.help)
         try await select(.models)
         XCTAssertNil(login.status)
     }
@@ -518,9 +522,12 @@ final class LocalModelTests: XCTestCase {
         XCTAssertFalse(state.ollamaEnabled)
         let controller = MenuBarController(state: state, navigation: WindowNavigation(defaults: defaults),
                                            defaults: defaults, openMainWindow: {})
-        let codex = try XCTUnwrap(controller.menu.item(withTitle: "Codex"))
+        let browse = try XCTUnwrap(controller.menu.item(withTitle: "Browse models"))
+        XCTAssertEqual(browse.subtitle, "Full catalog on the web")
+        XCTAssertNotNil(browse.action)
+        let codex = try XCTUnwrap(controller.menu.item(withTitle: "ChatGPT"))
         XCTAssertEqual(codex.state, state.linked ? .on : .off)
-        for title in ["Ollama", "llama.cpp", "Claude"] {
+        for title in ["Ollama", "llama.cpp", "Claude", "Connection help"] {
             XCTAssertNil(controller.menu.item(withTitle: title))
         }
         await state.requestPickerChange(.ollama(true), confirm: { _ in XCTFail("External configuration is read-only"); return false }, restart: { XCTFail() })
@@ -566,6 +573,90 @@ final class LocalModelTests: XCTestCase {
         XCTAssertTrue(restored.value(at: "model") is NSNull)
     }
 
+    func testStartupRecoversStoppedPickerAfterUserEditsEndpoint() async throws {
+        try await exerciseInterruptedPicker(editEndpoint: true)
+    }
+
+    func testStartupReconnectsOwnedStoppedPicker() async throws {
+        guard NativeModel.systemUnavailable == nil else { throw XCTSkip("Requires Apple Intelligence") }
+        try await exerciseInterruptedPicker(editEndpoint: false)
+    }
+
+    private func exerciseInterruptedPicker(editEndpoint: Bool) async throws {
+        guard let client = ProcessInfo.processInfo.environment["LIT_LOOP_CODEX_CLIENT"] else {
+            throw XCTSkip("Supply the installed Codex client")
+        }
+        let exe = URL(filePath: client)
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let configFile = root.appending(path: "config.toml")
+        try "model = \"gpt-fixture\"\n".write(to: configFile, atomically: true, encoding: .utf8)
+        try Data(#"{"OPENAI_API_KEY":"local-test"}"#.utf8).write(to: root.appending(path: "auth.json"))
+        try CodexIntegration.writeCatalog(alias: "gpt-fixture", name: "GPT", context: 4096, to: root.appending(path: "models_cache.json"))
+        let integration = CodexIntegration(support: root.appending(path: "app"), codexHome: root)
+        let connection = try await integration.connect(executable: exe, models: [.init(alias: "lit-loop-apple", name: "Apple Intelligence", context: 4096)],
+                                                      endpoint: LocalResponsesClient.endpoint(port: 18080), apiKey: "fixture")
+        let listener = try XCTUnwrap(connection)
+        // Simulate losing the process after persisting its configuration, without running Disconnect.
+        await listener.stop()
+        XCTAssertTrue(integration.hasSettings)
+        XCTAssertFalse(integration.recordedListenerIsRunning)
+        let editor = try CodexRPC(executable: exe, home: root)
+        defer { editor.close() }
+        let laterEndpoint = "http://127.0.0.1:29999/edited/v1"
+        if editEndpoint {
+            try editor.write(["openai_base_url": laterEndpoint], using: editor.userConfig())
+        }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let reopened = LoopState(defaults: defaults, integration: integration)
+        XCTAssertTrue(reopened.linked)
+        reopened.startCatalogMonitor()
+        if editEndpoint {
+            for _ in 0..<200 where reopened.linked {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        } else {
+            for _ in 0..<200 where !reopened.managesCompanionModels || reopened.connectionActivity != nil {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertTrue(reopened.managesCompanionModels, reopened.notice ?? "")
+            XCTAssertTrue(integration.recordedListenerIsRunning)
+            let receipt = root.appending(path: "app/codex-restore.json")
+            let unchangedConfig = try Data(contentsOf: configFile)
+            let unchangedReceipt = try Data(contentsOf: receipt)
+            XCTAssertEqual(try editor.userConfig().value(at: "openai_base_url") as? String, listener.endpoint.absoluteString)
+            let ready = await reopened.prepareToQuit()
+            XCTAssertTrue(ready, reopened.notice ?? "")
+            XCTAssertFalse(integration.recordedListenerIsRunning)
+            XCTAssertEqual(try Data(contentsOf: configFile), unchangedConfig)
+            XCTAssertEqual(try Data(contentsOf: receipt), unchangedReceipt)
+
+            let restarted = LoopState(defaults: defaults, integration: integration)
+            restarted.startCatalogMonitor()
+            for _ in 0..<200 where !restarted.managesCompanionModels || !restarted.canChangeConnection {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertTrue(restarted.managesCompanionModels, restarted.notice ?? "")
+            XCTAssertEqual(try editor.userConfig().value(at: "openai_base_url") as? String, listener.endpoint.absoluteString)
+            XCTAssertEqual(try Data(contentsOf: configFile), unchangedConfig)
+            XCTAssertEqual(try Data(contentsOf: receipt), unchangedReceipt)
+            XCTAssertTrue(restarted.canChangeConnection)
+            await restarted.setCodexConnection(false)
+            XCTAssertFalse(restarted.linked)
+        }
+        if editEndpoint { XCTAssertFalse(reopened.linked) }
+        XCTAssertFalse(integration.hasSettings)
+        let after = try editor.userConfig()
+        XCTAssertEqual(after.value(at: "openai_base_url") as? String, editEndpoint ? laterEndpoint : nil)
+        XCTAssertEqual(after.value(at: "model") as? String, "gpt-fixture")
+        XCTAssertTrue(after.value(at: "model_catalog_json") is NSNull)
+        XCTAssertNotNil(Bundle.main.url(forResource: "codex-recovery", withExtension: "md"))
+    }
+
+
     func testLegacySharedPickerPreferenceAndRestore() async throws {
         guard let path = ProcessInfo.processInfo.environment["LIT_LOOP_CODEX_CLIENT"] else { throw XCTSkip("Requires Codex") }
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -603,6 +694,33 @@ final class LocalModelTests: XCTestCase {
         XCTAssertTrue(result.value(at: "features.enable_request_compression") is NSNull)
         XCTAssertTrue(result.value(at: "model_catalog_json") is NSNull)
         XCTAssertFalse(integration.hasSettings)
+    }
+
+    func testOllamaContextMetadataKeepsAllocationAndModelLimitsSeparate() throws {
+        let running = try OllamaContextReport.decodeRunning(Data("""
+            {"models":[{"name":"gpt-oss:20b","context_length":16384},{"model":"qwen3:latest"}]}
+            """.utf8))
+        XCTAssertEqual(running.map(\.name), ["gpt-oss:20b", "qwen3:latest"])
+        XCTAssertEqual(running[0].context, 16_384)
+        XCTAssertNil(running[1].context)
+
+        let metadata = OllamaContextReport.decodeModelLimits(Data("""
+            {
+              "model_info":{"general.architecture":"gptoss","gptoss.context_length":131072,"vision.context_length":512},
+              "capabilities":["completion","tools"],
+              "parameters":"temperature 0.8\\nnum_ctx 32768"
+            }
+            """.utf8))
+        XCTAssertTrue(metadata.tools)
+        XCTAssertEqual(metadata.maximum, 131_072)
+        XCTAssertEqual(metadata.override, 32_768)
+
+        let missing = OllamaContextReport.decodeModelLimits(Data("""
+            {"model_info":{"general.architecture":"qwen3","qwen3.context_length":0}}
+            """.utf8))
+        XCTAssertFalse(missing.tools)
+        XCTAssertNil(missing.maximum)
+        XCTAssertNil(missing.override)
     }
 
     func testCompressedCodexBody() throws {
@@ -720,7 +838,7 @@ final class LocalModelTests: XCTestCase {
         let state = LoopState(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)), integration: integration)
         state.addModels([folder])
         state.savePort(Int.random(in: 30000...50000))
-        XCTAssertEqual(state.selectionName, folder.lastPathComponent)
+        XCTAssertEqual(state.selectionName, try LocalModel(file: folder).libraryName)
         state.start()
         while state.phase == .starting { try await Task.sleep(for: .milliseconds(25)) }
         let answer = try await state.test("What is two plus two? Answer briefly.")
@@ -746,6 +864,72 @@ final class LocalModelTests: XCTestCase {
             XCTAssertEqual(try rpc.userConfig().value(at: "model") as? String, "gpt-fixture")
         }
         await state.stop()
+    }
+
+    func testClaudeMessagesPreserveToolHistory() throws {
+        let converted = try ClaudeGateway.convert([
+            "system": [["type": "text", "text": "Local instructions"]],
+            "messages": [
+                ["role": "user", "content": "Read the file."],
+                ["role": "assistant", "content": [["type": "tool_use", "name": "Read", "id": "tool1", "input": ["path": "a"]]]],
+                ["role": "user", "content": [["type": "tool_result", "tool_use_id": "tool1", "content": "found it"]]]],
+            "tools": [["name": "Read", "input_schema": ["type": "object"]]], "max_tokens": 64])
+        let request = try XCTUnwrap(JSONSerialization.jsonObject(with: converted) as? [String: Any])
+        let items = try XCTUnwrap(request["input"] as? [[String: Any]])
+        XCTAssertEqual(request["instructions"] as? String, "Local instructions")
+        XCTAssertEqual(items.count, 3)
+        XCTAssertEqual(items[1]["call_id"] as? String, "tool1")
+        XCTAssertEqual(items[2]["output"] as? String, "found it")
+        XCTAssertEqual(request["max_output_tokens"] as? Int, 64)
+    }
+
+    func testClaudeCodeLiveLocalSession() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let executable = env["LIT_LOOP_CLAUDE_CLIENT"] else { throw XCTSkip("Supply the Claude Code executable for a live session.") }
+        let root = FileManager.default.temporaryDirectory.appending(path: "Claude's project " + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = LoopState(defaults: defaults, integration: .init(support: root, codexHome: root), defaultModelDirectory: root)
+        var aliases = NativeModel.systemUnavailable == nil ? ["lit-loop-apple"] : []
+        if let path = env["LIT_LOOP_MLX_FIXTURE"] {
+            state.addModels([URL(filePath: path, directoryHint: .isDirectory)])
+            aliases.append(try XCTUnwrap(state.selectedModel?.alias))
+        }
+        XCTAssertFalse(aliases.isEmpty)
+        let connection = try await state.connectClaude()
+        do {
+            let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(connection.port)/v1/messages"))
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            let (_, unauthorized) = try await URLSession.shared.data(for: req)
+            XCTAssertEqual((unauthorized as? HTTPURLResponse)?.statusCode, 401)
+            for alias in aliases {
+                let script = ClaudeCodeLauncher.script(executable: URL(filePath: executable), folder: root, port: connection.port, key: connection.key, model: alias)
+                let command = root.appending(path: "session.command")
+                try script.write(to: command, atomically: true, encoding: .utf8)
+                let reply = try await Task.detached {
+                    let log = root.appending(path: "reply.log")
+                    let handle = try LoopPaths.openLog(log)
+                    defer { try? handle.close() }
+                    let status = try RuntimeCommand.run(URL(filePath: "/bin/zsh"), [command.path, "-p", "--no-session-persistence", "What is two plus two? Answer in one word."], log: handle, timeout: 90,
+                        environment: ["PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "HOME": root.path, "CLAUDE_CONFIG_DIR": root.appending(path: ".claude").path])
+                    let output = try String(contentsOf: log, encoding: .utf8)
+                    guard status == 0 else { throw LoopError("Claude Code exited with \(status): \(output.prefix(600))") }
+                    return output
+                }.value
+                print("Claude Code \(alias) reply: \(reply.prefix(300))")
+                XCTAssertTrue(reply.lowercased().contains("four") || reply.contains("4"), reply)
+            }
+        } catch {
+            await state.disconnectClaude()
+            throw error
+        }
+        await state.disconnectClaude()
+        XCTAssertNil(state.claudeConnection)
+        XCTAssertFalse(state.linked)
     }
 
     func testLiveBridgeProtocol() async throws {
@@ -927,9 +1111,8 @@ final class LocalModelTests: XCTestCase {
         XCTAssertEqual(state.phase, .running)
         do {
             try await state.testTools()
-            print("Codex completed the live tool check.")
         } catch {
-            print("Codex check unavailable: \(error.localizedDescription)")
+            XCTFail("Live Codex tool check failed: \(error.localizedDescription)")
         }
         await state.stop()
         XCTAssertEqual(state.phase, .stopped)

@@ -57,6 +57,7 @@ struct StorageView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text(model.libraryName).font(.headline)
+                            if model.recommendedForPicker { ModelTag(title: "Recommended") }
                             Spacer()
                             if let bytes = sizes[model.file] { Text(bytes.formatted(.byteCount(style: .file))) }
                         }

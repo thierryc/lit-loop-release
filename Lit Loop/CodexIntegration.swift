@@ -4,6 +4,8 @@ import Foundation
 struct CodexIntegration: Sendable {
     static let provider = "lit-local-loop"
     static let bundleIdentifier = "com.openai.codex"
+    static let displayName = "ChatGPT"
+    static let integrationDescription = "Use available local models on demand in Codex."
     private static let providerPath = "model_providers." + provider
     private let support: URL
     private let codexHome: URL?
@@ -96,6 +98,37 @@ struct CodexIntegration: Sendable {
         return url.absoluteString.hasSuffix("/") ? URL(string: String(url.absoluteString.dropLast())) : url
     }
 
+    private static func configuredOllamaServer() -> URL? {
+        let host = ProcessInfo.processInfo.environment["OLLAMA_HOST"] ?? "http://127.0.0.1:11434"
+        let base = host.contains("://") ? host : "http://" + host
+        guard let server = URL(string: base),
+              ollamaEndpoint(server.appending(path: "api/codex/v1").absoluteString) != nil else { return nil }
+        return server
+    }
+
+    func ollamaContextReport(endpoint: URL?, sharedModels: Set<String>?, externalCatalog: URL?) async -> OllamaContextReport {
+        let catalogURL = sharedModels != nil ? sharedCatalog : externalCatalog
+        let saved = Set(savedOllamaModels ?? [])
+        let rows = catalogURL.flatMap { try? Self.catalog(at: $0) } ?? []
+        let picker = rows.compactMap { row -> OllamaContextReport.PickerModel? in
+            guard let name = row["slug"] as? String else { return nil }
+            let belongsToOllama = sharedModels?.contains(name) ?? (saved.contains(name) || row["description"] as? String == "Ollama model")
+            guard belongsToOllama else { return nil }
+            return .init(name: name, context: row["context_window"] as? Int)
+        }
+        let server: URL?
+        if let endpoint {
+            // Both picker endpoints were validated as local when the route was configured.
+            let suffix = endpoint.path.hasSuffix("/api/codex/v1") ? "/api/codex/v1" : "/v1"
+            var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)
+            components?.path = String(endpoint.path.dropLast(suffix.count))
+            server = components?.url
+        } else {
+            server = Self.configuredOllamaServer()
+        }
+        return await OllamaContextReport.fetch(server: server, picker: picker)
+    }
+
     private func ollamaConfiguration(_ config: CodexRPC.UserConfig) throws -> OllamaConfiguration? {
         guard let url = Self.ollamaEndpoint(try upstreamValue("openai_base_url", config: config)),
               let path = try upstreamValue("model_catalog_json", config: config) as? String,
@@ -108,6 +141,7 @@ struct CodexIntegration: Sendable {
         let connected: Bool
         let hasConfiguration: Bool
         let pickerCatalog: URL?
+        let endpoint: URL?
     }
 
     private var savedOllamaModels: [String]? {
@@ -131,8 +165,9 @@ struct CodexIntegration: Sendable {
         let current = (provider == nil || provider == "openai")
             && Self.ollamaEndpoint(config.value(at: "openai_base_url")) != nil
             && isManagedCatalog
-        let upstream = try ollamaConfiguration(config)?.catalog
-        return OllamaStatus(connected: current, hasConfiguration: current || upstream != nil || savedOllamaModels != nil, pickerCatalog: upstream)
+        let upstream = try ollamaConfiguration(config)
+        return OllamaStatus(connected: current, hasConfiguration: current || upstream != nil || savedOllamaModels != nil,
+                            pickerCatalog: upstream?.catalog, endpoint: upstream?.endpoint)
     }
 
     func watchedFiles(executable: URL, ollamaCatalog: URL?) -> [URL] {
@@ -158,8 +193,12 @@ struct CodexIntegration: Sendable {
         let rpc = try CodexRPC(executable: executable, home: codexHome)
         defer { rpc.close() }
         let config = try rpc.userConfig(), record = try readReceipt(for: config)
-        return ["openai_base_url", "model_catalog_json"].allSatisfy { key in
-            guard let installed = record.applied[key] as? String else { return false }
+        return Self.ownsPickerSettings(config, applied: record.applied)
+    }
+
+    private static func ownsPickerSettings(_ config: CodexRPC.UserConfig, applied: [String: Any]) -> Bool {
+        ["openai_base_url", "model_catalog_json"].allSatisfy { key in
+            guard let installed = applied[key] as? String else { return false }
             return config.effectiveValue(at: key) as? String == installed
         }
     }
@@ -194,7 +233,7 @@ struct CodexIntegration: Sendable {
         let localIDs: [String]
     }
 
-    private func picker(rpc: CodexRPC, config: CodexRPC.UserConfig, models: [LocalModelDescriptor], includeOllama: Bool, llama: LlamaServerCatalog?) throws -> Picker {
+    private func picker(rpc: CodexRPC, config: CodexRPC.UserConfig, models: [LocalModelDescriptor], includeOllama: Bool, llama: LlamaServerCatalog?) async throws -> Picker {
         let detected = try ollamaConfiguration(config)
         let originalCatalog = try upstreamValue("model_catalog_json", config: config)
         let originalBase = try upstreamValue("openai_base_url", config: config)
@@ -219,7 +258,13 @@ struct CodexIntegration: Sendable {
         let first = cloud.remove(at: defaultIndex)
         cloud.insert(first, at: 0)
         let openAIIDs = ids
-        var entries = cloud + models.map(\.catalogEntry)
+        var entries = cloud + models.map { model in
+            var row = model.catalogEntry
+            let appleModel = model.alias == NativeModel.onDeviceAlias || model.alias == NativeModel.privateCloudComputeAlias
+            let owner = appleModel ? "macOS" : "Lit Loop"
+            row["display_name"] = model.name + " · " + owner
+            return row
+        }
         var ollamaIDs = Set<String>()
         var ollamaURL = detected?.endpoint
         if includeOllama, let detected {
@@ -237,23 +282,29 @@ struct CodexIntegration: Sendable {
                 if localSet.contains(id) { throw LoopError("The local model ID already exists in the Ollama catalog.") }
                 guard !openAIIDs.contains(id), routed?.contains(id) ?? (row["description"] as? String == "Ollama model"),
                       ollamaIDs.insert(id).inserted else { continue }
-                entries.append(row)
+                var labeled = row
+                labeled["display_name"] = (row["display_name"] as? String ?? id) + " · Ollama"
+                entries.append(labeled)
             }
         }
         if includeOllama, detected == nil, let models = savedOllamaModels, !models.isEmpty {
             // Ollama removes its launch catalog on disconnect. Its saved ChatGPT
             // selection can still run through its local Responses API.
-            let host = ProcessInfo.processInfo.environment["OLLAMA_HOST"] ?? "http://127.0.0.1:11434"
-            let base = host.contains("://") ? host : "http://" + host
-            guard let server = URL(string: base),
-                  Self.ollamaEndpoint(server.appending(path: "api/codex/v1").absoluteString) != nil else {
+            guard let server = Self.configuredOllamaServer() else {
                 throw LoopError("Configure a local Ollama host to include its models.")
             }
             ollamaURL = server.appending(path: "v1")
+            let metadata = await OllamaContextReport.fetch(server: server, picker: models.map {
+                .init(name: $0, context: nil)
+            }, includeRunningOnlyModels: false)
             for id in models where !id.isEmpty && !openAIIDs.contains(id) && ollamaIDs.insert(id).inserted {
                 guard !localSet.contains(id) else { throw LoopError("The local model ID already exists in Ollama.") }
-                var row = (Self.modelCatalog(alias: id, name: id, context: 4096)["models"] as! [[String: Any]])[0]
-                row["display_name"] = id
+                let info = metadata.rows.first { $0.name == id }
+                var row = Self.modelEntry(alias: id, name: id, context: info?.codexContext ?? 4096,
+                                          supportsImages: false, supportsAudio: false)
+                // Ollama's launcher advertises Codex tool search on tool-capable models.
+                row["supports_search_tool"] = info?.supportsTools == true
+                row["display_name"] = id + " · Ollama"
                 row["description"] = "Ollama model"
                 entries.append(row)
             }
@@ -262,7 +313,7 @@ struct CodexIntegration: Sendable {
         for model in llama?.models ?? [] {
             guard !reserved.contains(model.alias) else { throw LoopError("A llama.cpp model ID conflicts with another Codex model.") }
             var row = model.catalogEntry
-            row["display_name"] = model.name + " · llama.cpp"
+            row["display_name"] = model.name + " · Llama App"
             entries.append(row)
         }
         for index in entries.indices { entries[index]["priority"] = index }
@@ -303,7 +354,7 @@ struct CodexIntegration: Sendable {
             try enable(executable: executable, alias: alias, endpoint: endpoint, apiKey: apiKey, expectedIDs: Set(models.map(\.alias)))
             return nil
         }
-        let picker = try picker(rpc: rpc, config: config, models: models, includeOllama: includeOllama, llama: llama)
+        let picker = try await picker(rpc: rpc, config: config, models: models, includeOllama: includeOllama, llama: llama)
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try picker.data.write(to: sharedCatalog, options: .atomic)
         let listener = try await SharedPickerRouter(runtime: endpoint, runtimeKey: apiKey, routes: picker.routes).start()
@@ -322,6 +373,39 @@ struct CodexIntegration: Sendable {
         }
     }
 
+    func resumePicker(executable: URL, models: [LocalModelDescriptor], endpoint: URL,
+                      apiKey: String, includeOllama: Bool, llama: LlamaServerCatalog?) async throws -> SharedPickerRouter.Listener {
+        let rpc = try CodexRPC(executable: executable, home: codexHome)
+        defer { rpc.close() }
+        let config = try rpc.userConfig()
+        let record = try readReceipt(for: config)
+        guard record.version == 2, Self.ownsPickerSettings(config, applied: record.applied),
+              record.applied["model_catalog_json"] as? String == sharedCatalog.path,
+              let address = record.applied["openai_base_url"] as? String,
+              let saved = URL(string: address), saved.absoluteString == address else {
+            throw LoopError("Codex routing changed outside Lit Loop.")
+        }
+        let picker = try await picker(rpc: rpc, config: config, models: models, includeOllama: includeOllama, llama: llama)
+        let listener = try await SharedPickerRouter(runtime: endpoint, runtimeKey: apiKey, routes: picker.routes).start(resuming: saved)
+        do {
+            let previous = try? Data(contentsOf: sharedCatalog)
+            if previous != picker.data {
+                try picker.data.write(to: sharedCatalog, options: .atomic)
+            }
+            do { try verify(picker, executable: executable, endpoint: saved) }
+            catch {
+                if previous != picker.data, let previous {
+                    try previous.write(to: sharedCatalog, options: .atomic)
+                }
+                throw error
+            }
+            return listener
+        } catch {
+            await listener.stop()
+            throw error
+        }
+    }
+
     func refreshPicker(executable: URL, models: [LocalModelDescriptor], includeOllama: Bool,
                        llama: LlamaServerCatalog? = nil, listener: SharedPickerRouter.Listener, requireOllamaModels: Bool = false) async throws -> Bool {
         let rpc = try CodexRPC(executable: executable, home: codexHome)
@@ -331,7 +415,7 @@ struct CodexIntegration: Sendable {
               config.effectiveValue(at: "openai_base_url") as? String == listener.endpoint.absoluteString else {
             throw LoopError("Codex routing changed outside Lit Loop.")
         }
-        let picker = try picker(rpc: rpc, config: config, models: models, includeOllama: includeOllama, llama: llama)
+        let picker = try await picker(rpc: rpc, config: config, models: models, includeOllama: includeOllama, llama: llama)
         if requireOllamaModels && picker.routes.ollamaModels.isEmpty {
             throw LoopError("Choose models in Ollama’s ChatGPT settings first.")
         }
@@ -517,7 +601,9 @@ struct CodexIntegration: Sendable {
         [
             "slug": alias,
             "display_name": name + " · Local",
-            "description": "Runs locally on this Mac.",
+            "description": alias == NativeModel.privateCloudComputeAlias
+                ? "Runs on this Mac when the request fits. Larger requests can be sent to Apple Private Cloud Compute."
+                : "Runs locally on this Mac.",
             "default_reasoning_level": "none",
             "supported_reasoning_levels": [["effort": "none", "description": "Standard generation"]],
             "shell_type": "shell_command",

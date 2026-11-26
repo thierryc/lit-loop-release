@@ -10,6 +10,12 @@ ROOT = Path(__file__).resolve().parents[1]
 NOTICES = ROOT / "Lit Loop/ThirdPartyNotices.txt"
 NOTICE_NAME = re.compile(r"(?:licen[cs]e|notice|copying|copyright|acknowledg(?:e)?ments|third[-_]party[-_]notices)(?:$|[.-].*)", re.I)
 
+# Local SwiftPM overrides are not written to Package.resolved.
+LOCAL_PACKAGES = {
+    "swift-huggingface": "84ced3d4fa31b1bc8c74f420d346f690cb6b0f35",
+    "swift-transformers": "402a8a1105f52038b0949d9596981fc9e32bed17",
+}
+
 
 def git(repo, *args):
     return subprocess.check_output(["git", "-C", repo, *args])
@@ -41,6 +47,14 @@ def render(app_checkouts, audio_checkouts):
     texts = defaultdict(set)
     collect(ROOT / "Lit Loop.xcodeproj", app_checkouts, "App", inventory, texts)
     collect(ROOT / "AudioHelper/LitTranscriber.xcodeproj", audio_checkouts, "Speech helper", inventory, texts)
+    for package, revision in LOCAL_PACKAGES.items():
+        origin = f"https://github.com/huggingface/{package}"
+        for component in ("App", "Speech helper"):
+            inventory.append(f"{component} | {package} | {revision} | {origin} (local manifest override)")
+        license_path = ROOT / "Dependencies" / package / "LICENSE"
+        content = "\n".join(line.rstrip() for line in license_path.read_text().splitlines()).strip()
+        texts[content].add(f"{package} @ {revision} / LICENSE")
+
     parts = ["Lit Loop dependency notices",
              "This inventory includes the resolved build dependencies. Identical notices appear once with all applicable sources. Model weights and brand artwork have separate terms.",
              "\n".join(sorted(inventory))]

@@ -1,11 +1,26 @@
 import SwiftUI
 
+struct ModelTag: View {
+    let title: String
+    var body: some View {
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .overlay { Capsule().strokeBorder(.secondary, lineWidth: 1) }
+            .fixedSize()
+    }
+}
+
 struct RecommendedModels: View {
     let state: LoopState
+    let downloadFocus: WindowNavigation.DownloadFocus?
     let showDetails: (CatalogModel) -> Void
     @State private var availableBytes: Int64?
 
     @State private var category: CatalogModel.Category?
+    @State private var scrollTarget: CatalogModel.ID?
 
     var body: some View {
         let recommended = state.recommended
@@ -27,40 +42,70 @@ struct RecommendedModels: View {
                                 if model.id != visible.last?.id { Divider() }
                             }
                         }
+                        .scrollTargetLayout()
                         .padding(.horizontal, 12)
                         .background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 12))
                     }
+                    HuggingFaceDownloadActions(state: state)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .scrollPosition(id: $scrollTarget, anchor: .top)
         }
-        .task(id: state.modelDirectory.path + (state.modelDirectoryIssue ?? "")) { refreshDiskSpace() }
+        .onChange(of: downloadFocus, initial: true) { _, focus in
+            guard let focus else { return }
+            category = nil
+            scrollTarget = focus.modelID
+        }
+        .task(id: state.saveDownloadsToHub ? state.hubCacheDirectory.path : state.modelDirectory.path + (state.modelDirectoryIssue ?? "")) { refreshDiskSpace() }
         .onChange(of: state.downloadingID) { _, _ in refreshDiskSpace() }
     }
 
     private func row(_ model: CatalogModel) -> some View {
         let enoughSpace = availableBytes.map { $0 >= model.requiredDiskBytes } ?? true
         let status = state.downloads[model.id]
+        let matching = state.models.filter { $0.catalogID == model.id }
+        let installed = matching.first { state.modelAvailability[$0.id] == true } ?? matching.first
+        let registered = state.isInstalled(model)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 12) {
                 modelInfo(model,
                           metadata: metadata(for: model), url: model.repositoryURL)
                 Spacer(minLength: 6)
                 ModelDetailsButton(name: model.name) { showDetails(model) }
-                if let installed = state.models.first(where: { $0.catalogID == model.id }) {
-                    let ready = installed.isAvailable
-                    Label(ready ? "Installed" : state.unavailableLabel(for: installed), systemImage: ready ? "checkmark.circle" : "externaldrive.badge.exclamationmark")
-                        .foregroundStyle(.secondary)
+                if registered, let record = installed {
+                    let ready = state.modelAvailability[record.id] ?? record.isAvailable
+                    if model.kind.supportsChat {
+                        Label(ready ? "Installed" : state.unavailableLabel(for: record), systemImage: ready ? "checkmark.circle" : "externaldrive.badge.exclamationmark")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        NonCodexStartButton(state: state, model: record, available: ready)
+                        if !ready {
+                            Text(state.unavailableLabel(for: record)).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                 } else if state.downloadingID == model.id {
                     Button("Cancel") { state.cancelDownload() }
                 } else {
-                    Button(status == nil ? "Download" : "Retry") { state.install(model) }
-                        .disabled(state.downloadingID != nil || !enoughSpace || !state.mayInstall(model))
-                        .accessibilityLabel("\(status == nil ? "Download" : "Retry") \(model.name)")
+                    VStack(alignment: .trailing, spacing: 6) {
+                        Button(status == nil ? "Download" : "Retry") { state.install(model) }
+                            .accessibilityLabel("\(status == nil ? "Download" : "Retry") \(model.name)")
+                        if !model.kind.supportsChat {
+                            Button("Download & Start") { state.install(model, startWhenReady: true) }
+                                .accessibilityLabel("Download and start \(model.name)")
+                        }
+                    }
+                    .disabled(state.downloadingID != nil || !state.mayInstall(model))
                 }
             }
             if let status {
                 switch status {
+                case .checkingCache:
+                    ProgressView("Checking Hugging Face cache…").controlSize(.small)
+                case .downloadingToHub:
+                    ProgressView("Downloading and verifying in the Hugging Face cache…").controlSize(.small)
+                case .offerModelFolder(let reason, _):
+                    ModelFolderFallback(reason: reason) { state.useModelFolder(for: model) }
                 case .downloading(let fraction):
                     ProgressView(value: fraction)
                         .accessibilityLabel("Downloading \(model.name)")
@@ -69,9 +114,9 @@ struct RecommendedModels: View {
                 case .failed(let error):
                     Text(error).font(.caption).foregroundStyle(.secondary)
                 }
-            } else if !enoughSpace && !state.isInstalled(model) {
+            } else if !state.saveDownloadsToHub && !enoughSpace && !state.isInstalled(model) {
                 HStack {
-                    Text("Free up \(model.size) plus 500 MB to install.").font(.caption).foregroundStyle(.secondary)
+                    Text("A new download needs \(model.size) plus 500 MB of free space.").font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("Check Disk Space") { refreshDiskSpace() }.controlSize(.small)
                 }
@@ -82,14 +127,16 @@ struct RecommendedModels: View {
 
     private func modelInfo(_ model: CatalogModel, metadata: String, url: URL) -> some View {
         VStack(alignment: .leading, spacing: 4) {
+            Text(model.name).font(.headline)
             HStack(spacing: 6) {
-                Text(model.name).font(.headline)
                 Text("Apple MLX")
                     .font(.caption.weight(.medium))
                     .fixedSize()
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
                     .background(.quaternary, in: Capsule())
+                if model.kind.supportsChat { ModelTag(title: "Codex picker") }
+                if model.recommendedForPicker { ModelTag(title: "Recommended") }
             }
             .accessibilityElement(children: .combine)
             Text(model.purpose).foregroundStyle(.secondary)
@@ -115,6 +162,35 @@ struct RecommendedModels: View {
     }
 
     private func refreshDiskSpace() {
-        availableBytes = state.modelDirectoryIssue == nil ? ModelDirectory.availableBytes(at: state.modelDirectory) : nil
+        availableBytes = !state.saveDownloadsToHub && state.modelDirectoryIssue == nil ? ModelDirectory.availableBytes(at: state.modelDirectory) : nil
+    }
+}
+
+struct NonCodexStartButton: View {
+    let state: LoopState
+    let model: LocalModel
+    let available: Bool
+    @State private var launching = false
+
+    var body: some View {
+        let external = model.kind.usesExternalRuntime
+        let serving = !external && model.id == state.selectedID && state.phase != .stopped
+        Button(serving ? "Stop Server" : "Start") {
+            if serving {
+                Task { await state.requestPickerChange(.stopModel) }
+            } else {
+                launching = true
+                Task {
+                    defer { launching = false }
+                    await state.startInstalledModel(model)
+                }
+            }
+        }
+        .disabled(serving ? (state.phase == .stopping || state.integrating || state.connectionStage != nil)
+                          : (!available || launching || (!external && (!state.canEditLaunchSettings || state.downloadingID != nil))))
+        .accessibilityLabel("\(serving ? "Stop" : "Start") \(model.libraryName)")
+        .help(!available ? ModelPythonExample.folderHelp :
+                serving ? "Stop the transcription server." :
+                external ? "Load the model in an interactive Python session in Terminal." : "Start the transcription server.")
     }
 }

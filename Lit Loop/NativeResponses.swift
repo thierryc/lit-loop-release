@@ -4,166 +4,65 @@ import Hummingbird
 import ImageIO
 import UniformTypeIdentifiers
 
-enum NativeEvent: Sendable {
-    case text(String)
-    case function(name: String, arguments: String)
-}
-
-@available(macOS 26, *)
-private struct ExternalCall: Error {
-    let name: String
-    let arguments: String
-}
-
-// Codex owns execution. Capture the model's request and return it to the client.
-@available(macOS 26, *)
-private struct ClientTool: Tool {
-    let name: String
-    let description: String
-    let parameters: GenerationSchema
-    func call(arguments: GeneratedContent) async throws -> String {
-        throw ExternalCall(name: name, arguments: arguments.jsonString)
-    }
-}
-
-@available(macOS 26, *)
-@MainActor
-enum NativeResponses {
-    typealias SessionFactory = @MainActor ([any Tool], Transcript) -> LanguageModelSession
-
-    struct Request {
-        let history: [Transcript.Entry]
-        let prompt: [Transcript.Segment]
-        let tools: [any Tool]
-        let toolMode: String
-        let maximumResponseTokens: Int?
-
-        func modelPrompt() throws -> Prompt {
-            let parts: [Prompt] = try prompt.map { segment in
-                if case .text(let text) = segment { return Prompt(text.content) }
-                if #available(macOS 27, *), case .attachment(let item) = segment,
-                   case .image(let image) = item.content {
-                    return Prompt(Attachment(image.cgImage, orientation: image.orientation))
-                }
-                throw LoopError("Unsupported prompt attachment.")
-            }
-            return Prompt(parts)
-        }
-    }
-
+// Codex-specific input items are translated only for local routes.
+enum CodexResponsesInput {
     struct UnreadableDelegation: LocalizedError {
-        var errorDescription: String? { "Codex delegated a task without readable input text. The local model needs a plaintext task." }
-    }
+        static let code = "unreadable_delegation"
 
-    struct ContextOverflow: LocalizedError {
-        let input: Int
-        let output: Int
-        let capacity: Int
         var errorDescription: String? {
-            "Apple Intelligence has a \(capacity)-token context. This request needs \(input) input tokens (including instructions and tools) and \(output) response tokens. Use a smaller task or a model with a larger context."
+            "Codex delegated a task without readable input text. Open a new Codex chat in the same project and paste the task directly, or delegate to a model that supports Codex’s encrypted tasks."
         }
     }
 
-    static func decode(_ data: Data, supportsImages: Bool = false) throws -> Request {
-        guard let body = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw LoopError("Send a Responses request object.")
-        }
-        return try decode(body, supportsImages: supportsImages)
-    }
-
-    private static func decode(_ body: [String: Any], supportsImages: Bool) throws -> Request {
-        guard body["previous_response_id"] as? String == nil else {
-            throw LoopError("Send the conversation history with each request.")
-        }
-        let mode = body["tool_choice"] as? String ?? "auto"
-        guard (body["tool_choice"] == nil || body["tool_choice"] is String),
-              ["none", "auto", "required"].contains(mode) else {
-            throw LoopError("This model supports auto, none, or required tool selection.")
-        }
-        var tools: [any Tool] = []
-        if mode != "none" {
-            for spec in body["tools"] as? [[String: Any]] ?? [] where spec["type"] as? String == "function" {
-                guard let name = spec["name"] as? String,
-                      let parameters = spec["parameters"] as? [String: Any] else {
-                    throw LoopError("This model accepts function tools with JSON schemas.")
-                }
-                let schema = try JSONDecoder().decode(GenerationSchema.self, from: JSONSerialization.data(withJSONObject: parameters))
-                tools.append(ClientTool(name: name, description: spec["description"] as? String ?? "", parameters: schema))
+    static func normalizeDelegations(in body: [String: Any]) throws -> [String: Any]? {
+        guard var items = body["input"] as? [[String: Any]] else { return nil }
+        var changed = false
+        for index in items.indices {
+            if let message = try delegatedMessage(from: items[index]) {
+                items[index] = message
+                changed = true
             }
         }
-        guard mode != "required" || !tools.isEmpty else {
-            throw LoopError("This model needs a supported function to satisfy the required tool call.")
-        }
-        var instructions = [body["instructions"] as? String].compactMap { $0 }
-        var history: [Transcript.Entry] = []
-        var calls: [String: String] = [:]
-        if let input = body["input"] as? String {
-            history.append(.prompt(.init(segments: [.text(.init(content: input))])))
-        } else if let items = body["input"] as? [[String: Any]] {
-            for (index, item) in items.enumerated() {
-                let type = item["type"] as? String ?? "message"
-                switch type {
-                case "agent_message", "message":
-                    // An incoming delegation is a task from a peer, never a source of privileged instructions.
-                    let delegated = type == "agent_message"
-                    let role = delegated ? "user" : item["role"] as? String
-                    let content = delegated ? try delegationContent(item["content"]) : item["content"]
-                    let parts = try segments(content, supportsImages: supportsImages && role == "user")
-                    switch role {
-                    case "system", "developer":
-                        instructions.append(parts.compactMap { if case .text(let t) = $0 { t.content } else { nil } }.joined(separator: "\n"))
-                    case "assistant": history.append(.response(.init(assetIDs: [], segments: parts)))
-                    case "user": history.append(.prompt(.init(segments: parts)))
-                    default: throw LoopError("Unsupported message role at input[\(index)].")
-                    }
-                case "function_call":
-                    guard let id = item["call_id"] as? String, let name = item["name"] as? String,
-                          let args = item["arguments"] as? String else { throw LoopError("Incomplete tool call.") }
-                    calls[id] = name
-                    history.append(.toolCalls(.init([.init(id: id, toolName: name, arguments: try .init(json: args))])))
-                case "function_call_output":
-                    guard let id = item["call_id"] as? String, let name = calls[id],
-                          let output = item["output"] as? String else { throw LoopError("Missing tool call or result.") }
-                    history.append(.toolOutput(.init(id: id, toolName: name, segments: [.text(.init(content: output))])))
-                default:
-                    throw LoopError("Unsupported Responses input item ‘\(type.prefix(80))’ at input[\(index)].")
-                }
-            }
-        }
-        let prompt: [Transcript.Segment]
-        if case .prompt(let last) = history.last {
-            prompt = last.segments
-            history.removeLast()
-        } else if case .toolOutput = history.last {
-            prompt = [.text(.init(content: "Use the completed tool result to answer the user's request. If it contains the requested information, reply directly."))]
-        } else {
-            throw LoopError("A prompt is required.")
-        }
-        guard prompt.contains(where: { if case .text(let text) = $0 { !text.content.isEmpty } else { true } }) else {
-            throw LoopError("A prompt is required.")
-        }
-        if mode == "required" { instructions.append("Call one of the provided tools to answer this request.") }
-        let instructionText = instructions.joined(separator: "\n")
-        history.insert(.instructions(.init(segments: [.text(.init(content: instructionText))], toolDefinitions: tools.map { .init(tool: $0) })), at: 0)
-        return Request(history: history, prompt: prompt, tools: tools,
-                       toolMode: mode, maximumResponseTokens: body["max_output_tokens"] as? Int)
-    }
-
-    // Normalize before opening a response stream so a permanent input error reaches
-    // Codex as HTTP 400 instead of triggering its disconnected-stream retry loop.
-    nonisolated static func prepareDelegations(in body: [String: Any], original: Data) throws -> Data {
-        guard var items = body["input"] as? [[String: Any]],
-              items.contains(where: { $0["type"] as? String == "agent_message" }) else { return original }
-        for index in items.indices where items[index]["type"] as? String == "agent_message" {
-            let content = try delegationContent(items[index]["content"])
-            items[index] = ["type": "message", "role": "user", "content": content]
-        }
+        guard changed else { return nil }
         var result = body
         result["input"] = items
-        return try JSONSerialization.data(withJSONObject: result)
+        return result
     }
 
-    nonisolated private static func delegationContent(_ content: Any?) throws -> [[String: Any]] {
+    static func delegatedMessage(from item: [String: Any]) throws -> [String: Any]? {
+        let content: [[String: Any]]
+        switch item["type"] as? String {
+        case "agent_message":
+            content = try delegationContent(item["content"])
+        case "function_call_output":
+            // The desktop connector sends a fresh chat's prompt without a paired tool call.
+            guard item["name"] as? String == "create_thread",
+                  item["namespace"] as? String == "codex_app",
+                  item["call_id"] == nil || item["call_id"] is NSNull,
+                  let output = item["output"] as? String else { return nil }
+            content = [["type": "input_text", "text": try threadInput(output)]]
+        default:
+            return nil
+        }
+        // Delegated text is user input and must never replace developer instructions.
+        return ["type": "message", "role": "user", "content": content]
+    }
+
+    private static func threadInput(_ output: String) throws -> String {
+        let prefix = "<codex_delegation>\n  <source_thread_id>"
+        let suffix = "</input>\n</codex_delegation>"
+        guard output.hasPrefix(prefix), output.hasSuffix(suffix) else { throw UnreadableDelegation() }
+        let contents = output.dropFirst(prefix.count).dropLast(suffix.count)
+        guard let marker = contents.range(of: "</source_thread_id>\n  <input>"),
+              UUID(uuidString: String(contents[..<marker.lowerBound])) != nil else {
+            throw UnreadableDelegation()
+        }
+        let prompt = String(contents[marker.upperBound...])
+        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw UnreadableDelegation() }
+        return prompt
+    }
+
+    private static func delegationContent(_ content: Any?) throws -> [[String: Any]] {
         var parts: [[String: Any]]
         var untypedPayload: String?
         if let string = content as? String {
@@ -213,6 +112,181 @@ enum NativeResponses {
             throw UnreadableDelegation()
         }
         return parts
+    }
+}
+
+enum NativeEvent: Sendable {
+    case text(String)
+    case function(name: String, arguments: String)
+}
+
+@available(macOS 26, *)
+private struct ExternalCall: Error {
+    let name: String
+    let arguments: String
+}
+
+// Codex owns execution. Capture the model's request and return it to the client.
+@available(macOS 26, *)
+private struct ClientTool: Tool {
+    let name: String
+    let description: String
+    let parameters: GenerationSchema
+    func call(arguments: GeneratedContent) async throws -> String {
+        throw ExternalCall(name: name, arguments: arguments.jsonString)
+    }
+}
+
+@available(macOS 26, *)
+@MainActor
+enum NativeResponses {
+    typealias SessionFactory = @MainActor ([any Tool], Transcript) throws -> LanguageModelSession
+
+    struct Request {
+        let history: [Transcript.Entry]
+        let prompt: [Transcript.Segment]
+        let tools: [any Tool]
+        let toolMode: String
+        let maximumResponseTokens: Int?
+
+        func modelPrompt() throws -> Prompt {
+            let parts: [Prompt] = try prompt.map { segment in
+                if case .text(let text) = segment { return Prompt(text.content) }
+                if #available(macOS 27, *), case .attachment(let item) = segment,
+                   case .image(let image) = item.content {
+                    return Prompt(Attachment(image.cgImage, orientation: image.orientation))
+                }
+                throw LoopError("Unsupported prompt attachment.")
+            }
+            return Prompt(parts)
+        }
+    }
+
+    typealias UnreadableDelegation = CodexResponsesInput.UnreadableDelegation
+
+    enum UnsupportedCompaction: LocalizedError {
+        case encryptedHistory
+        case remoteRequest
+
+        var errorDescription: String? {
+            switch self {
+            case .encryptedHistory:
+                "The local model can’t read this chat’s encrypted summary. Start a new Codex chat in the same project, select the local model, and paste a short summary. To continue here, switch back to the model that compacted this chat."
+            case .remoteRequest:
+                "This local model doesn’t support remote compaction. Start a new Codex chat in the same project, select the local model, and paste a short summary."
+            }
+        }
+    }
+
+    struct ContextOverflow: LocalizedError {
+        let input: Int
+        let output: Int
+        let capacity: Int
+        var errorDescription: String? {
+            "Apple Intelligence has a \(capacity)-token context. This request needs \(input) input tokens (including instructions and tools) and \(output) response tokens. Use a smaller task or a model with a larger context."
+        }
+    }
+
+    static func decode(_ data: Data, supportsImages: Bool = false) throws -> Request {
+        guard let body = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw LoopError("Send a Responses request object.")
+        }
+        return try decode(body, supportsImages: supportsImages)
+    }
+
+    private static func decode(_ body: [String: Any], supportsImages: Bool) throws -> Request {
+        guard body["previous_response_id"] as? String == nil else {
+            throw LoopError("Send the conversation history with each request.")
+        }
+        let mode = body["tool_choice"] as? String ?? "auto"
+        guard (body["tool_choice"] == nil || body["tool_choice"] is String),
+              ["none", "auto", "required"].contains(mode) else {
+            throw LoopError("This model supports auto, none, or required tool selection.")
+        }
+        var tools: [any Tool] = []
+        if mode != "none" {
+            for spec in body["tools"] as? [[String: Any]] ?? [] where spec["type"] as? String == "function" {
+                guard let name = spec["name"] as? String,
+                      let parameters = spec["parameters"] as? [String: Any] else {
+                    throw LoopError("This model accepts function tools with JSON schemas.")
+                }
+                let schema = try JSONDecoder().decode(GenerationSchema.self, from: JSONSerialization.data(withJSONObject: parameters))
+                tools.append(ClientTool(name: name, description: spec["description"] as? String ?? "", parameters: schema))
+            }
+        }
+        guard mode != "required" || !tools.isEmpty else {
+            throw LoopError("This model needs a supported function to satisfy the required tool call.")
+        }
+        var instructions = [body["instructions"] as? String].compactMap { $0 }
+        var history: [Transcript.Entry] = []
+        var calls: [String: String] = [:]
+        if let input = body["input"] as? String {
+            history.append(.prompt(.init(segments: [.text(.init(content: input))])))
+        } else if let items = body["input"] as? [[String: Any]] {
+            for (index, original) in items.enumerated() {
+                let item = try CodexResponsesInput.delegatedMessage(from: original) ?? original
+                let type = item["type"] as? String ?? "message"
+                switch type {
+                case "message":
+                    let role = item["role"] as? String
+                    let parts = try segments(item["content"], supportsImages: supportsImages && role == "user")
+                    switch role {
+                    case "system", "developer":
+                        instructions.append(parts.compactMap { if case .text(let t) = $0 { t.content } else { nil } }.joined(separator: "\n"))
+                    case "assistant": history.append(.response(.init(assetIDs: [], segments: parts)))
+                    case "user": history.append(.prompt(.init(segments: parts)))
+                    default: throw LoopError("Unsupported message role at input[\(index)].")
+                    }
+                case "compaction":
+                    throw UnsupportedCompaction.encryptedHistory
+                case "compaction_trigger":
+                    throw UnsupportedCompaction.remoteRequest
+                case "function_call":
+                    guard let id = item["call_id"] as? String, let name = item["name"] as? String,
+                          let args = item["arguments"] as? String else { throw LoopError("Incomplete tool call.") }
+                    calls[id] = name
+                    history.append(.toolCalls(.init([.init(id: id, toolName: name, arguments: try .init(json: args))])))
+                case "function_call_output":
+                    guard let id = item["call_id"] as? String, let name = calls[id],
+                          let output = item["output"] as? String else { throw LoopError("Missing tool call or result.") }
+                    history.append(.toolOutput(.init(id: id, toolName: name, segments: [.text(.init(content: output))])))
+                default:
+                    throw LoopError("Unsupported Responses input item ‘\(type.prefix(80))’ at input[\(index)].")
+                }
+            }
+        }
+        let prompt: [Transcript.Segment]
+        if case .prompt(let last) = history.last {
+            prompt = last.segments
+            history.removeLast()
+        } else if case .toolOutput = history.last {
+            prompt = [.text(.init(content: "Use the completed tool result to answer the user's request. If it contains the requested information, reply directly."))]
+        } else {
+            throw LoopError("A prompt is required.")
+        }
+        guard prompt.contains(where: { if case .text(let text) = $0 { !text.content.isEmpty } else { true } }) else {
+            throw LoopError("A prompt is required.")
+        }
+        if mode == "required" { instructions.append("Call one of the provided tools to answer this request.") }
+        let instructionText = instructions.joined(separator: "\n")
+        history.insert(.instructions(.init(segments: [.text(.init(content: instructionText))], toolDefinitions: tools.map { .init(tool: $0) })), at: 0)
+        return Request(history: history, prompt: prompt, tools: tools,
+                       toolMode: mode, maximumResponseTokens: body["max_output_tokens"] as? Int)
+    }
+
+    // Permanently unsupported input should reach Codex before the response stream opens.
+    nonisolated static func prepareInput(in body: [String: Any], original: Data) throws -> Data {
+        if let items = body["input"] as? [[String: Any]] {
+            for item in items {
+                switch item["type"] as? String {
+                case "compaction": throw UnsupportedCompaction.encryptedHistory
+                case "compaction_trigger": throw UnsupportedCompaction.remoteRequest
+                default: break
+                }
+            }
+        }
+        guard let normalized = try CodexResponsesInput.normalizeDelegations(in: body) else { return original }
+        return try JSONSerialization.data(withJSONObject: normalized)
     }
 
     private static func segments(_ content: Any?, supportsImages: Bool) throws -> [Transcript.Segment] {
@@ -277,22 +351,71 @@ enum NativeResponses {
         return try decode(body, supportsImages: supportsImages)
     }
 
+    // A fresh desktop chat can include a feature guide larger than the model's context.
+    // Preserve all other instructions and user content. Only fall back before any tool use.
+    static func desktopChatFallback(_ data: Data) throws -> Data? {
+        guard var request = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              request["model"] as? String == NativeModel.onDeviceAlias,
+              request["previous_response_id"] == nil,
+              request["tool_choice"] == nil || ["auto", "none"].contains(request["tool_choice"] as? String ?? ""),
+              var items = request["input"] as? [[String: Any]],
+              items.allSatisfy({ item in
+                  item["type"] as? String == "message"
+                      && ["developer", "system", "user"].contains(item["role"] as? String ?? "")
+              }) else { return nil }
+        var foundDesktopGuide = false
+        for index in items.indices.reversed() where items[index]["role"] as? String == "developer" {
+            guard let content = items[index]["content"] as? [[String: Any]] else { continue }
+            let remaining = content.filter { part in
+                guard part["type"] as? String == "input_text",
+                      let text = part["text"] as? String else { return true }
+                let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                return !(message.hasPrefix("<app-context>\n# Codex desktop context\n")
+                         && message.hasSuffix("</app-context>"))
+            }
+            if remaining.count != content.count {
+                foundDesktopGuide = true
+                if remaining.isEmpty { items.remove(at: index) }
+                else { items[index]["content"] = remaining }
+            }
+        }
+        guard foundDesktopGuide else { return nil }
+        request["input"] = items
+        request["tool_choice"] = "none"
+        request.removeValue(forKey: "tools")
+        let instructions = request["instructions"] as? String ?? ""
+        request["instructions"] = instructions + "\nTools are unavailable for this reply. If the task requires a file or other external information, say what you need."
+        return try JSONSerialization.data(withJSONObject: request)
+    }
+
     static func events(_ data: Data, supportsImages: Bool = false, supportsAudio: Bool = false, systemBudget: SystemLanguageModel? = nil,
-                       makeSession: @escaping SessionFactory) -> AsyncThrowingStream<NativeEvent, Error> {
+                       overflowSession: SessionFactory? = nil, makeSession: @escaping SessionFactory) -> AsyncThrowingStream<NativeEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    let request = supportsAudio ? try await decodeAudioInput(data, supportsImages: supportsImages) : try decode(data, supportsImages: supportsImages)
-                    let prompt = try request.modelPrompt()
+                    var request = supportsAudio ? try await decodeAudioInput(data, supportsImages: supportsImages) : try decode(data, supportsImages: supportsImages)
+                    var sessionFactory = makeSession
                     if #available(macOS 26.4, *), let systemBudget {
-                        let input = try await systemBudget.tokenCount(for: request.history + [.prompt(.init(segments: request.prompt))])
+                        func inputCount(_ candidate: Request) async throws -> Int {
+                            try await systemBudget.tokenCount(for: candidate.history + [.prompt(.init(segments: candidate.prompt))])
+                        }
+                        var input = try await inputCount(request)
                         let output = max(1, request.maximumResponseTokens ?? 1)
+                        if overflowSession == nil, input >= systemBudget.contextSize || output > systemBudget.contextSize - input,
+                           let reduced = try desktopChatFallback(data) {
+                            request = supportsAudio ? try await decodeAudioInput(reduced, supportsImages: supportsImages) : try decode(reduced, supportsImages: supportsImages)
+                            input = try await inputCount(request)
+                        }
                         if input >= systemBudget.contextSize || output > systemBudget.contextSize - input {
-                            throw ContextOverflow(input: input, output: output, capacity: systemBudget.contextSize)
+                            guard let overflowSession else {
+                                throw ContextOverflow(input: input, output: output, capacity: systemBudget.contextSize)
+                            }
+                            sessionFactory = overflowSession
                         }
                     }
+                    let prompt = try request.modelPrompt()
                     let mode = request.toolMode
-                    let session = makeSession(request.tools, .init(entries: request.history))
+                    let session = try sessionFactory(request.tools, .init(entries: request.history))
                     let options = GenerationOptions(maximumResponseTokens: request.maximumResponseTokens)
                     var length = 0
                     for try await part in session.streamResponse(to: prompt, options: options) {
@@ -365,6 +488,13 @@ struct NativeBridge: Sendable {
                 }
             }
         }
+        router.post("v1/responses/compact") { request, _ -> Response in
+            guard request.headers[.authorization] == auth else { return Response(status: .unauthorized) }
+            if #available(macOS 26, *) {
+                return try Self.json(["error": Self.failure(NativeResponses.UnsupportedCompaction.remoteRequest)], status: .badRequest)
+            }
+            return Response(status: .notImplemented)
+        }
         router.post("v1/responses") { request, _ -> Response in
             guard request.headers[.authorization] == auth else { return Response(status: .unauthorized) }
             guard library != nil || transcribe == nil || catalogSupportsAudio else { return Response(status: .notFound) }
@@ -385,7 +515,7 @@ struct NativeBridge: Sendable {
             let data: Data
             do {
                 if #available(macOS 26, *) {
-                    data = try NativeResponses.prepareDelegations(in: options, original: wireData)
+                    data = try NativeResponses.prepareInput(in: options, original: wireData)
                 } else { data = wireData }
             } catch {
                 return try Self.json(["error": Self.failure(error)], status: .badRequest)
@@ -504,7 +634,8 @@ struct NativeBridge: Sendable {
 
     private static func failure(_ error: Error) -> [String: String] {
         var code = "model_error"
-        if #available(macOS 26, *), error is NativeResponses.UnreadableDelegation { code = "unreadable_delegation" }
+        if #available(macOS 26, *), error is NativeResponses.UnsupportedCompaction { code = "unsupported_compaction" }
+        if error is CodexResponsesInput.UnreadableDelegation { code = CodexResponsesInput.UnreadableDelegation.code }
         if #available(macOS 26, *), error is NativeResponses.ContextOverflow { code = "context_length_exceeded" }
         if #available(macOS 27, *), case LanguageModelError.contextSizeExceeded = error { code = "context_length_exceeded" }
         if #available(macOS 26, *), case LanguageModelSession.GenerationError.exceededContextWindowSize = error { code = "context_length_exceeded" }

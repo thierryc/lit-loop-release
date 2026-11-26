@@ -32,20 +32,19 @@ def check_app(info, tools):
     return build
 
 
-def pack(app, output, tools, public=False):
-    app = app.resolve()
+def validate_product(app, tools, public):
     if app.name != "Lit Loop.app":
         raise ValueError("Select the release product named Lit Loop.app.")
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     build = check_app(info, tools)
-    run("codesign", "--verify", "--strict", "--deep", app)
+    run("codesign", "--verify", "--strict", "--deep", "--all-architectures", app)
     for code in [app, app / "Contents/Frameworks/Sparkle.framework", app / "Contents/Helpers/LitTranscriber.app"]:
         details = subprocess.run(["codesign", "-dv", "--verbose=4", code], check=True,
                                  capture_output=True, text=True).stderr.splitlines()
         if "TeamIdentifier=N9U29A4T8J" not in details:
             raise ValueError(f"Release code must use the Lit Loop signing team: {code.name}")
-    if any((app / "Contents/PlugIns").glob("*.xctest")):
-        raise ValueError("Use the release build without test plug-ins.")
+    if any(item.suffix in {".xctest", ".dSYM"} for item in app.rglob("*")):
+        raise ValueError("Use a release app without test bundles or debug symbol bundles.")
     if public:
         run("xcrun", "stapler", "validate", app)
         run("spctl", "--assess", "--type", "execute", app)
@@ -54,6 +53,12 @@ def pack(app, output, tools, public=False):
             bundled = app / "Contents/Resources" / source.name
             if not bundled.is_file() or bundled.read_bytes() != source.read_bytes():
                 raise ValueError(f"Public release needs the current {source.name} in its resources.")
+    return build
+
+
+def pack(app, output, tools, public=False):
+    app = app.resolve()
+    build = validate_product(app, tools, public)
     output.mkdir(parents=True, exist_ok=True)
     archive = output / f"Lit-Loop-{build}.zip"
     if archive.exists():
@@ -63,6 +68,55 @@ def pack(app, output, tools, public=False):
         run("ditto", "-c", "-k", "--keepParent", "--sequesterRsrc", app, temp)
         os.link(temp, archive)
     print(archive)
+
+
+def make_dmg(app, output, tools, rehearsal):
+    import dmgbuild
+
+    app = app.resolve()
+    build = validate_product(app, tools, public=not rehearsal)
+    signing = subprocess.run(["codesign", "-dvv", app], check=True, capture_output=True, text=True)
+    identity = next((line.removeprefix("Authority=") for line in signing.stderr.splitlines()
+                     if line.startswith("Authority=Developer ID Application: ")), None)
+    if not identity:
+        raise ValueError("Export the app with Developer ID before making the installer.")
+    output = output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    suffix = "-rehearsal" if rehearsal else ""
+    target = output / f"Lit-Loop-{build}{suffix}.dmg"
+    if target.exists():
+        raise FileExistsError(target)
+    with tempfile.TemporaryDirectory(dir=output) as folder:
+        work = Path(folder)
+        image = work / target.name
+        run("swift", Path(__file__).with_name("installer_background.swift"), work)
+        locations = {app.name: (142, 130), "Applications": (434, 130)}
+        dmgbuild.build_dmg(str(image), "Lit Loop", settings={
+            "format": "UDZO", "files": [str(app)], "symlinks": {"Applications": "/Applications"},
+            "window_rect": ((140, 140), (576, 300)), "icon_size": 96, "text_size": 13,
+            "icon_locations": locations,
+            "background": str(work / "background.png"),
+        })
+        run("hdiutil", "verify", image)
+        mount = work / "mounted"
+        mount.mkdir()
+        run("hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, image)
+        try:
+            from ds_store import DSStore
+            with DSStore.open(str(mount / ".DS_Store"), "r") as store:
+                if (store["."]["icvp"]["backgroundType"] != 2
+                        or any(tuple(store[name]["Iloc"]) != point for name, point in locations.items())):
+                    raise ValueError("Finder installer layout verification failed.")
+            if (not (mount / ".background.tiff").is_file()
+                    or os.readlink(mount / "Applications") != "/Applications"):
+                raise ValueError("The installer background or Applications shortcut is missing.")
+            validate_product(mount / app.name, tools, public=not rehearsal)
+        finally:
+            run("hdiutil", "detach", mount)
+        run("codesign", "--sign", identity, "--identifier", ACCOUNT + ".dmg", "--timestamp", image)
+        run("codesign", "--verify", "--strict", image)
+        os.link(image, target)
+    print(target)
 
 
 def make_feed(archive, asset_id, destination, tools):
@@ -106,6 +160,10 @@ if __name__ == "__main__":
     packer.add_argument("--public", action="store_true", help="Require a stapled, Gatekeeper-accepted app and bundled dependency notices")
     packer.add_argument("app", type=Path)
     packer.add_argument("output", type=Path)
+    installer = commands.add_parser("dmg", help="Build a signed drag-to-Applications disk image")
+    installer.add_argument("--rehearsal", action="store_true", help="Allow a signed app awaiting notarization")
+    installer.add_argument("app", type=Path)
+    installer.add_argument("output", type=Path)
     feed = commands.add_parser("feed")
     feed.add_argument("archive", type=Path)
     feed.add_argument("asset_id", type=int)
@@ -113,5 +171,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.command == "pack":
         pack(args.app, args.output, args.tools.resolve(), args.public)
+    elif args.command == "dmg":
+        make_dmg(args.app, args.output, args.tools.resolve(), args.rehearsal)
     else:
         make_feed(args.archive, args.asset_id, args.destination, args.tools.resolve())

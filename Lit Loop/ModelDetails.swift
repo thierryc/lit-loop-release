@@ -22,6 +22,8 @@ struct ModelDetailsButton: View {
 struct ModelDetails: View {
     let local: LocalModel?
     let catalog: CatalogModel?
+    let available: Bool
+    @State private var example: ModelPythonExample?
     @Environment(\.dismiss) private var dismiss
     @State private var metadata: ModelFileMetadata?
     private var builtIn: Bool { local == nil && catalog == nil }
@@ -113,7 +115,11 @@ struct ModelDetails: View {
                                 Text(local.file.path(percentEncoded: false))
                                     .multilineTextAlignment(.trailing).textSelection(.enabled)
                             }
-                            if local.isAvailable {
+                            if let sample = ModelPythonExample(local) {
+                                PythonExampleAction(available: available) { example = sample }
+                                if !available { Text(ModelPythonExample.folderHelp).font(.callout).foregroundStyle(.secondary) }
+                            }
+                            if available {
                                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([local.file]) }
                             }
                         }
@@ -126,6 +132,9 @@ struct ModelDetails: View {
                 .padding(14)
         }
         .frame(width: 480, height: builtIn ? 440 : 510)
+        .sheet(item: $example) { original in
+            PythonExampleSheet(example: local.flatMap(ModelPythonExample.init) ?? original, available: available)
+        }
         .task(id: local?.file) {
             guard let local else { return }
             let result = await Task.detached(priority: .utility) {

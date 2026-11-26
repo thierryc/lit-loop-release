@@ -6,6 +6,7 @@ enum AppSection: String, CaseIterable, Identifiable {
     case apps = "Apps"
     case models = "Models"
     case settings = "Settings"
+    case help = "Help"
 
     static let preference = "navigation.section"
     var id: Self { self }
@@ -15,6 +16,7 @@ enum AppSection: String, CaseIterable, Identifiable {
         case .apps: "square.grid.2x2"
         case .models: "square.3.layers.3d"
         case .settings: "gearshape"
+        case .help: "questionmark.circle"
         }
     }
 }
@@ -23,6 +25,18 @@ enum AppSection: String, CaseIterable, Identifiable {
 @Observable
 final class WindowNavigation {
     private let defaults: UserDefaults
+    var recoveryGuide: URL?
+    var downloadFocus: DownloadFocus?
+
+    struct DownloadFocus: Equatable {
+        let modelID: CatalogModel.ID
+        private let requestID = UUID()
+    }
+
+    func showConnectionHelp() {
+        recoveryGuide = Bundle.main.url(forResource: "codex-recovery", withExtension: "md")
+    }
+
     var section: AppSection {
         didSet {
             if section != oldValue { defaults.set(section.rawValue, forKey: AppSection.preference) }
@@ -82,7 +96,7 @@ final class LoopAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard !testHost else { return }
-        Task { await AppUpdates.shared.start() }
+        AppUpdates.shared.start()
         state.startCatalogMonitor()
         Task { await state.refreshModelLibrary() }
         let center = NSWorkspace.shared.notificationCenter
@@ -98,6 +112,24 @@ final class LoopAppDelegate: NSObject, NSApplicationDelegate {
         if !viaLogin {
             showMainWindow?()
             menuBar?.scheduleWelcome()
+        }
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls where url.scheme == "litloop" {
+            navigation.section = .models
+            do {
+                let model = try state.openCatalogDownload(url)
+                navigation.downloadFocus = .init(modelID: model.id)
+            } catch {
+                if let active = state.downloadingID,
+                   CatalogModel.all.contains(where: { $0.id == active }) {
+                    navigation.downloadFocus = .init(modelID: active)
+                }
+                state.notice = error.localizedDescription
+            }
+            showMainWindow?()
+            application.activate()
         }
     }
 

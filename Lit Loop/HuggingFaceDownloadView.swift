@@ -2,24 +2,38 @@ import SwiftUI
 
 struct HuggingFaceDownloadActions: View {
     let state: LoopState
-    @State private var showingDownload = false
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 16) { actions }
             VStack(alignment: .leading, spacing: 8) { actions }
         }
-        .sheet(isPresented: $showingDownload) { HuggingFaceDownloadView(state: state) }
     }
 
     @ViewBuilder private var actions: some View {
+        HuggingFaceBrowseLink()
+        HuggingFaceDownloadButton(state: state)
+    }
+}
+
+struct HuggingFaceBrowseLink: View {
+    var body: some View {
         Link(destination: HuggingFaceModelLink.browseURL) {
             Label("Browse MLX models on Hugging Face", systemImage: "link")
         }
+    }
+}
+
+struct HuggingFaceDownloadButton: View {
+    let state: LoopState
+    @State private var showingDownload = false
+
+    var body: some View {
         Button(state.linkedDownload.map { state.downloadingID == $0.id } == true ? "View Download…" : "Download from Link…") {
             showingDownload = true
         }
         .disabled(!NativeModel.supportsMLX)
+        .sheet(isPresented: $showingDownload) { HuggingFaceDownloadView(state: state) }
     }
 }
 
@@ -40,13 +54,22 @@ private struct HuggingFaceDownloadView: View {
                     checking = nil
                     error = nil
                 }
-            LabeledContent("Models folder", value: state.modelDirectory.path(percentEncoded: false))
+            LabeledContent(showsHubDestination ? "Hugging Face cache" : "Models folder",
+                           value: (showsHubDestination ? state.hubCacheDirectory : state.modelDirectory).path(percentEncoded: false))
                 .font(.callout).foregroundStyle(.secondary)
-            if let issue = state.modelDirectoryIssue {
+            if !showsHubDestination, let issue = state.modelDirectoryIssue {
                 Text(issue).foregroundStyle(.secondary)
             }
             if let active = state.linkedDownload, let status = state.downloads[active.id] {
                 switch status {
+                case .checkingCache:
+                    ProgressView("Checking Hugging Face cache…")
+                    Button("Cancel Download") { state.cancelDownload() }
+                case .downloadingToHub:
+                    ProgressView("Downloading and verifying in the Hugging Face cache…")
+                    Button("Cancel Download") { state.cancelDownload() }
+                case .offerModelFolder(let reason, _):
+                    ModelFolderFallback(reason: reason) { state.useModelFolder(for: active) }
                 case .downloading(let fraction):
                     ProgressView(active.name, value: fraction)
                     Button("Cancel Download") { state.cancelDownload() }
@@ -62,7 +85,7 @@ private struct HuggingFaceDownloadView: View {
                 Button("Download", action: download)
                     .keyboardShortcut(.defaultAction)
                     .disabled(link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                              checking != nil || state.downloadingID != nil || state.modelDirectoryIssue != nil)
+                              checking != nil || state.downloadingID != nil)
             }
         }
         .padding(22)
@@ -73,6 +96,17 @@ private struct HuggingFaceDownloadView: View {
         )) {
             Button("OK", role: .cancel) {}
         } message: { Text(error ?? "") }
+    }
+
+    private var showsHubDestination: Bool {
+        if let active = state.linkedDownload {
+            switch state.downloads[active.id] {
+            case .downloading: return false
+            case .downloadingToHub: return true
+            default: break
+            }
+        }
+        return state.saveDownloadsToHub
     }
 
     private func download() {
@@ -86,6 +120,18 @@ private struct HuggingFaceDownloadView: View {
                 self.error = error.localizedDescription
             }
             checking = nil
+        }
+    }
+}
+
+struct ModelFolderFallback: View {
+    let reason: String
+    let useFolder: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(reason).font(.callout).foregroundStyle(.secondary)
+            Button("Use Lit Loop folder for this download", action: useFolder)
         }
     }
 }
