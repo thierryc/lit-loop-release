@@ -1,6 +1,17 @@
-<?xml version="1.0" encoding="UTF-8" standalone="yes"?><!-- sparkle-sign-warning:
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss version="2.0"><channel><title>Lit Loop Updates</title></channel></rss><!-- sparkle-signatures:
-edSignature: zHdMiwkL/KKB7fzoYN6HlRmgcNRroodoTZjsvlflIQpou5H4L6+3aQE8hIjU67mNCxqknwtPmQQwflv6Xrn0AA==
-length: 366
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+  <channel>
+    <title>Lit Loop Updates</title>
+    <item>
+      <title>Lit Loop 1.2.0 (build 44)</title>
+      <sparkle:version>44</sparkle:version>
+      <sparkle:shortVersionString>1.2.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://api.github.com/repos/thierryc/lit-loop-release/releases/assets/806389143" length="36148909" type="application/zip" sparkle:edSignature="lFpxKrLFPTMaRuy1Hio4SNNxJJ4llT+zT0cn677h5byxtzlIDhKHN5NdeRaPDz3CAOqcT7zyTwrVSCA36I6vCw=="></enclosure>
+    </item>
+  </channel>
+</rss><!-- sparkle-signatures:
+edSignature: HwxZZ/LLwKb5B7+27osUYzfbJ2GeDD+kIZHU7me3CaXS0/MijXqMZqC6XrzidCm1N8BiXch4JLznBOV0iXuBBQ==
+length: 970
 -->
