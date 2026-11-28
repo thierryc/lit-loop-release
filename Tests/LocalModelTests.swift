@@ -87,6 +87,9 @@ final class LocalModelTests: XCTestCase {
         state.savePort(Int.random(in: 30000...50000))
         state.selectSystem()
         await state.menuOpened()
+        await state.requestPickerChange(.connection(true), confirm: { _ in false }, restart: { XCTFail("Cancelled connect restarted the client") })
+        XCTAssertFalse(state.linked)
+        XCTAssertEqual(try String(contentsOf: root.appending(path: "config.toml"), encoding: .utf8), "")
         var restarts = 0
         await state.requestPickerChange(.connection(true), confirm: { _ in true }, restart: { restarts += 1 })
         XCTAssertTrue(state.managesCompanionModels, state.notice ?? "")
@@ -214,6 +217,22 @@ final class LocalModelTests: XCTestCase {
         XCTAssertEqual(alert.runModal(), .alertSecondButtonReturn)
     }
 
+    func testQuitWarningOffersCancelAndExplainsReconnection() {
+        let alert = LoopAppDelegate.quitConfirmationAlert()
+        XCTAssertEqual(alert.messageText, "Disconnect ChatGPT and quit Lit Loop?")
+        XCTAssertTrue(alert.informativeText.contains("Apps → ChatGPT → Connect"))
+        XCTAssertTrue(alert.informativeText.contains("leave ChatGPT open"))
+        XCTAssertEqual(alert.buttons.map(\.title), ["Cancel", "Disconnect and Quit"])
+        XCTAssertEqual(alert.buttons.first?.keyEquivalent, "\u{1b}")
+        XCTAssertEqual(alert.buttons.last?.keyEquivalent, "")
+        XCTAssertTrue(alert.buttons.last?.hasDestructiveAction == true)
+
+        let shared = LoopAppDelegate.quitConfirmationAlert(keepPicker: true)
+        XCTAssertEqual(shared.buttons.map(\.title), ["Cancel", "Quit Lit Loop"])
+        XCTAssertTrue(shared.informativeText.contains("ChatGPT will stay open and keep its model list"))
+        XCTAssertTrue(shared.informativeText.contains("Reopen Lit Loop"))
+    }
+
     func testRegularApplication() {
         XCTAssertEqual(NSApp.activationPolicy(), .regular)
     }
@@ -286,6 +305,7 @@ final class LocalModelTests: XCTestCase {
         try await select(.settings)
         await fulfillment(of: [started], timeout: 2)
         try await select(.apps)
+        try await select(.help)
         try await select(.models)
         XCTAssertNil(login.status)
     }
@@ -428,7 +448,7 @@ final class LocalModelTests: XCTestCase {
         XCTAssertEqual(llama.models.first?.context, 8192)
         let started = try await integration.connect(executable: exe, models: [.init(alias: "lit-loop-test", name: "Apple Intelligence", context: 4096)], endpoint: URL(string: host + "/v1")!, apiKey: "fixture-apple", includeOllama: true, llama: llama)
         let listener = try XCTUnwrap(started)
-        defer { listener.task.cancel() }
+        defer { listener.cancelForegroundListener() }
         let rpc = try CodexRPC(executable: exe, home: root)
         defer { rpc.close() }
         let sharedStatus = try integration.ollamaStatus(executable: exe)
@@ -476,7 +496,7 @@ final class LocalModelTests: XCTestCase {
         // An intervening edit to a managed key takes precedence on removal.
         try refreshed.write(["openai_base_url": "http://localhost:29100/custom", "model": "new-cloud"], using: refreshed.userConfig())
         try integration.disable(executable: exe)
-        await listener.stop()
+        try await listener.stop()
         let restored = try rpc.userConfig()
         XCTAssertEqual(restored.value(at: "openai_base_url") as? String, "http://localhost:29100/custom")
         XCTAssertEqual(restored.value(at: "model_catalog_json") as? String, catalog.path)
@@ -518,9 +538,12 @@ final class LocalModelTests: XCTestCase {
         XCTAssertFalse(state.ollamaEnabled)
         let controller = MenuBarController(state: state, navigation: WindowNavigation(defaults: defaults),
                                            defaults: defaults, openMainWindow: {})
+        let browse = try XCTUnwrap(controller.menu.item(withTitle: "Browse models"))
+        XCTAssertEqual(browse.subtitle, "Full catalog on the web")
+        XCTAssertNotNil(browse.action)
         let codex = try XCTUnwrap(controller.menu.item(withTitle: "ChatGPT"))
         XCTAssertEqual(codex.state, state.linked ? .on : .off)
-        for title in ["Ollama", "llama.cpp", "Claude"] {
+        for title in ["Ollama", "llama.cpp", "Claude", "Connection help"] {
             XCTAssertNil(controller.menu.item(withTitle: title))
         }
         await state.requestPickerChange(.ollama(true), confirm: { _ in XCTFail("External configuration is read-only"); return false }, restart: { XCTFail() })
@@ -549,7 +572,7 @@ final class LocalModelTests: XCTestCase {
         let started = try await integration.connect(executable: exe, models: [.init(alias: "lit-loop-test", name: "Local", context: 4096)],
                                                     endpoint: URL(string: "http://127.0.0.1:29199/v1")!, apiKey: "local")
         let listener = try XCTUnwrap(started)
-        defer { listener.task.cancel() }
+        defer { listener.cancelForegroundListener() }
         let routes = await listener.routing.routes
         XCTAssertEqual(routes.upstream(for: "gpt-fixture")?.absoluteString, "https://api.openai.com/v1")
         XCTAssertNil(routes.upstream(for: "gpt-oss:20b"))
@@ -564,6 +587,507 @@ final class LocalModelTests: XCTestCase {
         XCTAssertTrue(restored.value(at: "openai_base_url") is NSNull)
         XCTAssertTrue(restored.value(at: "model_catalog_json") is NSNull)
         XCTAssertTrue(restored.value(at: "model") is NSNull)
+    }
+
+    func testStartupRecoversStoppedPickerAfterUserEditsEndpoint() async throws {
+        try await exerciseInterruptedPicker(editEndpoint: true)
+    }
+
+    func testStartupRestoresOwnedStoppedPickerWhenItsPortWasReused() async throws {
+        try await exerciseInterruptedPicker(editEndpoint: false)
+    }
+
+    private func exerciseInterruptedPicker(editEndpoint: Bool) async throws {
+        guard let client = ProcessInfo.processInfo.environment["LIT_LOOP_CODEX_CLIENT"] else {
+            throw XCTSkip("Supply the installed Codex client")
+        }
+        let exe = URL(filePath: client)
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let configFile = root.appending(path: "config.toml")
+        try "model = \"gpt-fixture\"\n".write(to: configFile, atomically: true, encoding: .utf8)
+        try Data(#"{"OPENAI_API_KEY":"local-test"}"#.utf8).write(to: root.appending(path: "auth.json"))
+        try CodexIntegration.writeCatalog(alias: "gpt-fixture", name: "GPT", context: 4096, to: root.appending(path: "models_cache.json"))
+        let integration = CodexIntegration(support: root.appending(path: "app"), codexHome: root)
+        let connection = try await integration.connect(executable: exe, models: [.init(alias: "lit-loop-apple", name: "Apple Intelligence", context: 4096)],
+                                                      endpoint: LocalResponsesClient.endpoint(port: 18080), apiKey: "fixture")
+        let listener = try XCTUnwrap(connection)
+        // Simulate losing the process after persisting its configuration, without running Disconnect.
+        try await listener.stop()
+        XCTAssertTrue(integration.hasSettings)
+        XCTAssertFalse(integration.recordedListenerIsRunning)
+        var unrelatedServer: Task<Void, Never>?
+        defer { unrelatedServer?.cancel() }
+        if !editEndpoint {
+            let oldPort = try XCTUnwrap(listener.endpoint.port)
+            let (ready, signal) = AsyncThrowingStream<Void, Error>.makeStream()
+            let app = Application(router: Router(), configuration: .init(address: .hostname("127.0.0.1", port: oldPort))) { _ in
+                signal.yield(())
+                signal.finish()
+            }
+            unrelatedServer = Task {
+                do { try await app.run() } catch { signal.finish(throwing: error) }
+                signal.finish()
+            }
+            for try await _ in ready { break }
+            XCTAssertTrue(integration.recordedListenerIsRunning)
+        }
+        let hasActivePicker = await integration.hasActiveRecordedConnection()
+        XCTAssertFalse(hasActivePicker)
+        let editor = try CodexRPC(executable: exe, home: root)
+        defer { editor.close() }
+        let laterEndpoint = "http://127.0.0.1:29999/edited/v1"
+        if editEndpoint {
+            try editor.write(["openai_base_url": laterEndpoint], using: editor.userConfig())
+        }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let reopened = LoopState(defaults: defaults, integration: integration, findCodexExecutable: { exe })
+        XCTAssertTrue(reopened.hasCodexConnectionToRestore)
+        reopened.startCatalogMonitor()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while reopened.hasCodexConnectionToRestore && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(reopened.linked, reopened.notice ?? "")
+        XCTAssertFalse(reopened.managesCompanionModels)
+        XCTAssertFalse(integration.hasSettings)
+        let after = try editor.userConfig()
+        XCTAssertEqual(after.value(at: "openai_base_url") as? String, editEndpoint ? laterEndpoint : nil)
+        XCTAssertEqual(after.value(at: "model") as? String, "gpt-fixture")
+        XCTAssertTrue(after.value(at: "model_catalog_json") is NSNull)
+        XCTAssertNotNil(Bundle.main.url(forResource: "codex-recovery", withExtension: "md"))
+        let ready = await reopened.prepareToQuit()
+        XCTAssertTrue(ready, reopened.notice ?? "")
+    }
+
+    func testQuitRestoresSharedPickerAndRequiresExplicitReconnect() async throws {
+        try await exerciseSharedPickerShutdown(.normal)
+    }
+
+    func testQuitKeepsSharedPickerAvailableWhenRestoreFailsAndCanRetry() async throws {
+        try await exerciseSharedPickerShutdown(.corruptReceipt)
+    }
+
+    func testQuitRestoresSharedPickerWhileRequestIsActive() async throws {
+        try await exerciseSharedPickerShutdown(.activeRequest)
+    }
+
+    func testQuitKeepsBackgroundPickerAndReopeningResumesAtSameAddress() async throws {
+        try await exerciseSharedPickerShutdown(.background)
+    }
+
+    func testBackgroundRouterKeepsCloudRequestsWorkingWhenLocalModelsArePaused() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let executable = try XCTUnwrap(Bundle.main.executableURL)
+        let worker = PickerWorker(executable: executable, support: root)
+        let picker = BackgroundPicker(support: root, service: worker.service)
+        let router = Router()
+        router.post("v1/responses") { request, _ in
+            Response(status: .ok, body: .init(byteBuffer: .init(string: request.headers[.authorization] ?? "")))
+        }
+        let (ports, ready) = AsyncThrowingStream<Int, Error>.makeStream()
+        let upstream = Application(router: router, configuration: .init(address: .hostname("127.0.0.1", port: 0))) { channel in
+            if let port = channel.localAddress?.port { ready.yield(port) }
+            ready.finish()
+        }
+        let task = Task {
+            do { try await upstream.run() } catch { ready.finish(throwing: error) }
+            ready.finish()
+        }
+        defer { task.cancel() }
+        var iterator = ports.makeAsyncIterator()
+        let availablePort = try await iterator.next()
+        let endpoint = LocalResponsesClient.endpoint(port: try XCTUnwrap(availablePort))
+        let runtime = SharedPickerRouter.Runtime(endpoint: endpoint, key: "local-key")
+        let routes = SharedPickerRouter.Routes(openAI: endpoint, openAIModels: ["gpt-fixture"], ollama: nil,
+                                              ollamaModels: [], localModels: ["lit-loop-test"])
+        addTeardownBlock { try await worker.stop() }
+        let connection = try await picker.start(routes: routes, runtime: runtime)
+        let local = try await pickerResponse(at: connection.endpoint, model: "lit-loop-test")
+        XCTAssertEqual(local.status, 200)
+        XCTAssertEqual(local.body, "Bearer local-key")
+
+        try picker.pause(at: connection.endpoint)
+        let cloud = try await pickerResponse(at: connection.endpoint, model: "gpt-fixture")
+        XCTAssertEqual(cloud.status, 200)
+        XCTAssertEqual(cloud.body, "Bearer fixture-client")
+        let paused = try await pickerResponse(at: connection.endpoint, model: "lit-loop-test")
+        XCTAssertEqual(paused.status, 503)
+        XCTAssertTrue(paused.body.contains("Open Lit Loop to use this local model."))
+        try await connection.stop()
+    }
+
+    func testRestoreRereadsCodexConfigAfterVersionConflict() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let config = root.appending(path: "config.toml")
+        try Data().write(to: config)
+        let applied = ["model_catalog_json": "/fixture/lit-loop.json", "openai_base_url": "http://127.0.0.1:29999/v1"]
+        let originalCatalog = "/fixture/before.json"
+        let original = ["model_catalog_json": originalCatalog, "openai_base_url": "http://127.0.0.1:11434/api/codex/v1"]
+        let receipt = root.appending(path: "codex-restore.json")
+        try JSONSerialization.data(withJSONObject: [
+            "configPath": config.resolvingSymlinksInPath().path, "version": 2, "original": original, "applied": applied
+        ]).write(to: receipt)
+        let fixtureState = root.appending(path: "fixture-state.json")
+        try JSONSerialization.data(withJSONObject: ["version": "1", "values": applied]).write(to: fixtureState)
+
+        let executable = root.appending(path: "fixture-codex")
+        try #"""
+        #!/usr/bin/python3
+        import json
+        import os
+        from pathlib import Path
+        import sys
+
+        home = Path(os.environ["CODEX_HOME"])
+        state_path = home / "fixture-state.json"
+        for line in sys.stdin:
+            request = json.loads(line)
+            if "id" not in request:
+                continue
+            state = json.loads(state_path.read_text())
+            version, values = state["version"], state["values"]
+            response = {"id": request["id"], "result": {}}
+            if request["method"] == "config/read":
+                response["result"] = {"config": values, "layers": [{
+                    "name": {"type": "user", "file": str(home / "config.toml")},
+                    "version": version, "config": values
+                }]}
+            elif request["method"] == "config/batchWrite":
+                params = request["params"]
+                edits = {edit["keyPath"]: edit["value"] for edit in params["edits"]}
+                if version == "1" and params["expectedVersion"] == "1":
+                    values["openai_base_url"] = "http://127.0.0.1:29998/edited/v1"
+                    state["version"] = "2"
+                    response = {"id": request["id"], "error": {
+                        "code": -32600,
+                        "message": "Configuration was modified since last read. Fetch latest version and retry.",
+                        "data": {"config_write_error_code": "configVersionConflict"}
+                    }}
+                elif version == "2" and params["expectedVersion"] == "2" and set(edits) == {"model_catalog_json"}:
+                    values.update(edits)
+                    state["version"] = "3"
+                else:
+                    response = {"id": request["id"], "error": {"message": "Unsafe restore retry"}}
+                state_path.write_text(json.dumps(state))
+            print(json.dumps(response), flush=True)
+        """#.write(to: executable, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+
+        let integration = CodexIntegration(support: root, codexHome: root)
+        try integration.disable(executable: executable)
+        XCTAssertFalse(integration.hasSettings)
+        let result = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: fixtureState)) as? [String: Any])
+        XCTAssertEqual(result["version"] as? String, "3")
+        XCTAssertEqual(result["values"] as? [String: String], [
+            "openai_base_url": "http://127.0.0.1:29998/edited/v1",
+            "model_catalog_json": originalCatalog
+        ])
+    }
+
+    private enum SharedPickerShutdownCase {
+        case normal, corruptReceipt, activeRequest, background
+    }
+
+    private func exerciseSharedPickerShutdown(_ scenario: SharedPickerShutdownCase) async throws {
+        guard let client = ProcessInfo.processInfo.environment["LIT_LOOP_CODEX_CLIENT"],
+              NativeModel.systemUnavailable == nil || NativeModel.supportsMLX else {
+            throw XCTSkip("Requires Codex and an available local chat runtime")
+        }
+        let exe = URL(filePath: client), fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock {
+            defaults.removePersistentDomain(forName: suite)
+            try fm.removeItem(at: root)
+        }
+        let support = root.appending(path: "app")
+        let receipt = support.appending(path: "codex-restore.json")
+        let configFile = root.appending(path: "config.toml")
+        let catalog = root.appending(path: "ollama-launch-models.json")
+        let upstream = scenario == .activeRequest ? try await suspendedPickerUpstream() : nil
+        defer { upstream?.task.cancel() }
+        let originalEndpoint = "http://127.0.0.1:\(upstream?.port ?? 29999)/api/codex/v1"
+        let fixtureOllamaModel = "lit-loop-shutdown-fixture"
+        try "model = \"gpt-fixture\"\nopenai_base_url = \"\(originalEndpoint)\"\nmodel_catalog_json = \"\(catalog.path)\"\n"
+            .write(to: configFile, atomically: true, encoding: .utf8)
+        try Data(#"{"OPENAI_API_KEY":"local-test"}"#.utf8).write(to: root.appending(path: "auth.json"))
+        try CodexIntegration.writeCatalog(alias: "gpt-fixture", name: "GPT", context: 4096, to: catalog)
+        try fm.copyItem(at: catalog, to: root.appending(path: "models_cache.json"))
+        let originalIDs = upstream == nil ? ["gpt-fixture"] : ["gpt-fixture", fixtureOllamaModel]
+        if upstream != nil {
+            let cloud = CodexIntegration.modelEntry(alias: "gpt-fixture", name: "GPT", context: 4096, supportsImages: false, supportsAudio: false)
+            var ollama = CodexIntegration.modelEntry(alias: fixtureOllamaModel, name: "Ollama Fixture", context: 4096, supportsImages: false, supportsAudio: false)
+            ollama["description"] = "Ollama model"
+            ollama["priority"] = 2
+            try JSONSerialization.data(withJSONObject: ["models": [cloud, ollama]]).write(to: catalog, options: .atomic)
+        }
+        let worker = PickerWorker(executable: try XCTUnwrap(Bundle.main.executableURL), support: support)
+        addTeardownBlock { try await worker.stop() }
+        let integration = CodexIntegration(support: support, codexHome: root,
+                                           backgroundPickerService: scenario == .background ? worker.service : nil)
+        let models = root.appending(path: "models")
+        let state = LoopState(defaults: defaults, integration: integration, defaultModelDirectory: models,
+                              findCodexExecutable: { exe })
+        addTeardownBlock { @MainActor in _ = await state.prepareToQuit() }
+        if NativeModel.systemUnavailable != nil {
+            // Connecting publishes metadata without loading the placeholder weights.
+            let model = root.appending(path: "fixture-model")
+            try fm.createDirectory(at: model, withIntermediateDirectories: false)
+            try Data(#"{"model_type":"qwen2"}"#.utf8).write(to: model.appending(path: "config.json"))
+            for name in ["tokenizer.json", "weights.safetensors"] { try Data().write(to: model.appending(path: name)) }
+            state.addModels([model])
+        }
+        state.startCatalogMonitor()
+        await state.setCodexConnection(true)
+        XCTAssertTrue(state.managesCompanionModels, state.notice ?? "")
+        XCTAssertTrue(state.hasCodexConnectionToRestore)
+        let firstListener = try sharedPickerAddress(executable: exe, home: root)
+        XCTAssertNotEqual(firstListener.absoluteString, originalEndpoint)
+        let connectedStatus = try await sharedPickerStatus(firstListener)
+        XCTAssertEqual(connectedStatus, 426)
+        let hasActivePicker = await integration.hasActiveRecordedConnection()
+        XCTAssertTrue(hasActivePicker)
+
+        if scenario == .background {
+            try await verifyBackgroundQuit(state, defaults: defaults, integration: integration, executable: exe, home: root,
+                                           models: models, address: firstListener, originalEndpoint: originalEndpoint,
+                                           originalIDs: originalIDs)
+            return
+        }
+
+        if scenario == .corruptReceipt {
+            let goodReceipt = try Data(contentsOf: receipt)
+            defer { try? goodReceipt.write(to: receipt, options: .atomic) }
+            for damagedReceipt in [Data("{}".utf8), nil] {
+                if let damagedReceipt {
+                    try damagedReceipt.write(to: receipt, options: .atomic)
+                } else {
+                    try fm.removeItem(at: receipt)
+                }
+                let ready = await state.prepareToQuit()
+                XCTAssertFalse(ready)
+                XCTAssertTrue(state.hasCodexConnectionToRestore)
+                XCTAssertTrue(state.managesCompanionModels)
+                XCTAssertNotNil(state.notice)
+                XCTAssertEqual(try sharedPickerAddress(executable: exe, home: root), firstListener)
+                let statusAfterFailure = try await sharedPickerStatus(firstListener)
+                XCTAssertEqual(statusAfterFailure, 426)
+            }
+        }
+
+        let session = URLSession(configuration: .ephemeral)
+        var inFlight: Task<(Data, URLResponse), Error>?
+        defer {
+            inFlight?.cancel()
+            session.invalidateAndCancel()
+        }
+        if let upstream {
+            var request = URLRequest(url: firstListener.appending(path: "responses"), timeoutInterval: 15)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: ["model": fixtureOllamaModel, "input": "synthetic request"])
+            inFlight = Task {
+                defer { upstream.signal.finish() }
+                return try await session.data(for: request)
+            }
+            var requests = upstream.requests.makeAsyncIterator()
+            let received = await requests.next()
+            _ = try XCTUnwrap(received, "The shared picker did not forward the request to the suspended loopback fixture")
+        }
+
+        let quitStart = ContinuousClock.now
+        let ready = await state.prepareToQuit()
+        XCTAssertTrue(ready, state.notice ?? "")
+        if let inFlight {
+            XCTAssertLessThan(quitStart.duration(to: .now), .seconds(6), "Quit waited for the suspended upstream response")
+            if let (_, response) = try? await inFlight.value {
+                XCTAssertNotEqual((response as? HTTPURLResponse)?.statusCode, 204, "The request completed normally instead of being interrupted")
+            }
+        }
+        XCTAssertFalse(state.linked)
+        XCTAssertFalse(state.hasCodexConnectionToRestore)
+        XCTAssertFalse(fm.fileExists(atPath: receipt.path))
+        let firstPort = try XCTUnwrap(firstListener.port)
+        XCTAssertNoThrow(try LoopbackPort.check(firstPort))
+
+        let freshClient = try CodexRPC(executable: exe, home: root)
+        defer { freshClient.close() }
+        let restored = try freshClient.userConfig()
+        XCTAssertEqual(restored.value(at: "model") as? String, "gpt-fixture")
+        XCTAssertEqual(restored.value(at: "openai_base_url") as? String, originalEndpoint)
+        XCTAssertEqual(restored.value(at: "model_catalog_json") as? String, catalog.path)
+        XCTAssertEqual(try freshClient.modelIDs(), originalIDs)
+
+        let relaunched = LoopState(defaults: defaults, integration: integration, defaultModelDirectory: models,
+                                   findCodexExecutable: { exe })
+        addTeardownBlock { @MainActor in _ = await relaunched.prepareToQuit() }
+        relaunched.startCatalogMonitor()
+        await relaunched.menuOpened()
+        XCTAssertFalse(relaunched.linked, relaunched.notice ?? "")
+        XCTAssertFalse(relaunched.hasCodexConnectionToRestore)
+        XCTAssertFalse(fm.fileExists(atPath: receipt.path))
+        XCTAssertEqual(try sharedPickerAddress(executable: exe, home: root).absoluteString, originalEndpoint)
+
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while !relaunched.canChangeConnection && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        await relaunched.setCodexConnection(true)
+        XCTAssertTrue(relaunched.managesCompanionModels, relaunched.notice ?? "")
+        let newListener = try sharedPickerAddress(executable: exe, home: root)
+        XCTAssertNotEqual(newListener, firstListener)
+        let reconnectedStatus = try await sharedPickerStatus(newListener)
+        XCTAssertEqual(reconnectedStatus, 426)
+        let relaunchedReady = await relaunched.prepareToQuit()
+        XCTAssertTrue(relaunchedReady, relaunched.notice ?? "")
+        XCTAssertEqual(try sharedPickerAddress(executable: exe, home: root).absoluteString, originalEndpoint)
+    }
+
+    private func verifyBackgroundQuit(_ state: LoopState, defaults: UserDefaults, integration: CodexIntegration,
+                                      executable: URL, home: URL, models: URL, address: URL, originalEndpoint: String,
+                                      originalIDs: [String]) async throws {
+        let client = try CodexRPC(executable: executable, home: home)
+        defer { client.close() }
+        let modelIDs = try client.modelIDs()
+        let localID = try XCTUnwrap(modelIDs.first { $0.hasPrefix("lit-loop-") })
+        XCTAssertTrue(state.keepsCodexPickerOnQuit)
+        let ready = await state.prepareToQuit()
+        XCTAssertTrue(ready, state.notice ?? "")
+        XCTAssertTrue(integration.hasSettings)
+        XCTAssertEqual(try sharedPickerAddress(executable: executable, home: home), address)
+        let fresh = try CodexRPC(executable: executable, home: home)
+        defer { fresh.close() }
+        XCTAssertEqual(try fresh.modelIDs(), modelIDs)
+        let paused = try await pickerResponse(at: address, model: localID)
+        XCTAssertEqual(paused.status, 503)
+        XCTAssertTrue(paused.body.contains("lit_loop_closed"))
+
+        let reopened = LoopState(defaults: defaults, integration: integration, defaultModelDirectory: models,
+                                 findCodexExecutable: { executable })
+        addTeardownBlock { @MainActor in _ = await reopened.prepareToQuit() }
+        reopened.startCatalogMonitor()
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !reopened.managesCompanionModels && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(reopened.managesCompanionModels, reopened.notice ?? "")
+        while !reopened.canChangeConnection && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(try sharedPickerAddress(executable: executable, home: home), address)
+        // Availability is observable without loading the fixture model's placeholder weights.
+        let attached = try await pickerResponse(at: address, model: localID, path: "unsupported")
+        XCTAssertEqual(attached.status, 501)
+
+        await reopened.setCodexConnection(false)
+        XCTAssertFalse(integration.hasSettings, reopened.notice ?? "")
+        XCTAssertEqual(try sharedPickerAddress(executable: executable, home: home).absoluteString, originalEndpoint)
+        let restored = try CodexRPC(executable: executable, home: home)
+        defer { restored.close() }
+        XCTAssertEqual(try restored.modelIDs(), originalIDs)
+        XCTAssertNoThrow(try LoopbackPort.check(try XCTUnwrap(address.port)))
+    }
+
+    private func pickerResponse(at address: URL, model: String, path: String = "responses") async throws -> (status: Int, body: String) {
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        var request = URLRequest(url: address.appending(path: path), timeoutInterval: 5)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer fixture-client", forHTTPHeaderField: "Authorization")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["model": model])
+        let (data, response) = try await session.data(for: request)
+        return (try XCTUnwrap(response as? HTTPURLResponse).statusCode, String(decoding: data, as: UTF8.self))
+    }
+
+    private actor PickerWorker {
+        let executable: URL
+        let support: URL
+        private var process: Process?
+
+        init(executable: URL, support: URL) {
+            self.executable = executable
+            self.support = support
+        }
+
+        nonisolated var service: BackgroundPicker.Service {
+            .init(start: { try await self.start() }, stop: { try await self.stop() })
+        }
+
+        private func start() throws {
+            let child = Process()
+            child.executableURL = executable
+            child.arguments = [BackgroundPicker.launchArgument, support.path]
+            child.standardOutput = FileHandle.nullDevice
+            try child.run()
+            process = child
+        }
+
+        func stop() async throws {
+            guard let process else { return }
+            let deadline = ContinuousClock.now + .seconds(4)
+            while process.isRunning && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            if process.isRunning {
+                process.terminate()
+                throw LoopError("The test router did not stop after its settings were removed.")
+            }
+        }
+    }
+
+    private func suspendedPickerUpstream() async throws -> (port: Int, task: Task<Void, Never>, requests: AsyncStream<Void>, signal: AsyncStream<Void>.Continuation) {
+        let (requests, received) = AsyncStream<Void>.makeStream()
+        let (ports, ready) = AsyncThrowingStream<Int, Error>.makeStream()
+        let router = Router()
+        router.post("api/codex/v1/responses") { _, _ -> Response in
+            received.yield(())
+            received.finish()
+            try await Task.sleep(for: .seconds(10))
+            return Response(status: .noContent)
+        }
+        let app = Application(router: router, configuration: .init(address: .hostname("127.0.0.1", port: 0))) { channel in
+            if let port = channel.localAddress?.port { ready.yield(port) }
+            ready.finish()
+        }
+        let task = Task {
+            do { try await app.run() } catch { ready.finish(throwing: error) }
+            ready.finish()
+        }
+        var iterator = ports.makeAsyncIterator()
+        do {
+            let port = try await iterator.next()
+            let availablePort = try XCTUnwrap(port)
+            return (availablePort, task, requests, received)
+        } catch {
+            task.cancel()
+            throw error
+        }
+    }
+
+    private func sharedPickerAddress(executable: URL, home: URL) throws -> URL {
+        let rpc = try CodexRPC(executable: executable, home: home)
+        defer { rpc.close() }
+        let address = try XCTUnwrap(try rpc.userConfig().value(at: "openai_base_url") as? String)
+        return try XCTUnwrap(URL(string: address))
+    }
+
+    private func sharedPickerStatus(_ address: URL) async throws -> Int {
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let request = URLRequest(url: address.appending(path: "responses"), timeoutInterval: 2)
+        let (_, response) = try await session.data(for: request)
+        return try XCTUnwrap(response as? HTTPURLResponse).statusCode
     }
 
     func testLegacySharedPickerPreferenceAndRestore() async throws {
@@ -605,6 +1129,33 @@ final class LocalModelTests: XCTestCase {
         XCTAssertFalse(integration.hasSettings)
     }
 
+    func testOllamaContextMetadataKeepsAllocationAndModelLimitsSeparate() throws {
+        let running = try OllamaContextReport.decodeRunning(Data("""
+            {"models":[{"name":"gpt-oss:20b","context_length":16384},{"model":"qwen3:latest"}]}
+            """.utf8))
+        XCTAssertEqual(running.map(\.name), ["gpt-oss:20b", "qwen3:latest"])
+        XCTAssertEqual(running[0].context, 16_384)
+        XCTAssertNil(running[1].context)
+
+        let metadata = OllamaContextReport.decodeModelLimits(Data("""
+            {
+              "model_info":{"general.architecture":"gptoss","gptoss.context_length":131072,"vision.context_length":512},
+              "capabilities":["completion","tools"],
+              "parameters":"temperature 0.8\\nnum_ctx 32768"
+            }
+            """.utf8))
+        XCTAssertTrue(metadata.tools)
+        XCTAssertEqual(metadata.maximum, 131_072)
+        XCTAssertEqual(metadata.override, 32_768)
+
+        let missing = OllamaContextReport.decodeModelLimits(Data("""
+            {"model_info":{"general.architecture":"qwen3","qwen3.context_length":0}}
+            """.utf8))
+        XCTAssertFalse(missing.tools)
+        XCTAssertNil(missing.maximum)
+        XCTAssertNil(missing.override)
+    }
+
     func testCompressedCodexBody() throws {
         let frame = try XCTUnwrap(Data(base64Encoded: "KLUv/QRYyQAAeyJtb2RlbCI6ImxpdC1sb29wLXRlc3Qiff4wc4w="))
         let decoded = try SharedPickerRouter.decodeZstd(.init(bytes: frame), limit: 100)
@@ -613,20 +1164,22 @@ final class LocalModelTests: XCTestCase {
         XCTAssertThrowsError(try SharedPickerRouter.decodeZstd(.init(bytes: frame.dropLast()), limit: 100))
     }
 
-    func testSignedInGPTThroughStandaloneRouter() async throws {
+    func testSignedInGPTThroughBackgroundRouterWithLocalRuntimePaused() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let id = env["LIT_LOOP_LIVE_GPT"], let path = env["LIT_LOOP_CODEX_CLIENT"] else { throw XCTSkip("Opt-in signed-in GPT chat") }
         let exe = URL(fileURLWithPath: path)
         let rpc = try CodexRPC(executable: exe, home: nil)
         defer { rpc.close() }
         let destination = try rpc.nativeOpenAIEndpoint(config: rpc.userConfig())
-        let router = SharedPickerRouter(runtime: URL(string: "http://127.0.0.1:29199/v1")!, runtimeKey: "local",
-                                        routes: .init(openAI: destination, openAIModels: [id], ollama: nil, ollamaModels: []))
-        let listener = try await router.start()
-        defer { listener.task.cancel() }
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
+        let worker = PickerWorker(executable: try XCTUnwrap(Bundle.main.executableURL), support: root)
+        let picker = BackgroundPicker(support: root, service: worker.service)
+        addTeardownBlock { try await worker.stop() }
+        let listener = try await picker.start(routes: .init(openAI: destination, openAIModels: [id], ollama: nil, ollamaModels: []),
+                                              runtime: .init(endpoint: LocalResponsesClient.endpoint(port: 29199), key: "fixture"))
+        try picker.pause(at: listener.endpoint)
         let answer = root.appending(path: "answer.txt")
         let args = ["exec", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check", "--sandbox", "read-only",
                     "-C", root.path, "-m", id, "-c", "openai_base_url=\"\(listener.endpoint.absoluteString)\"",
@@ -636,6 +1189,7 @@ final class LocalModelTests: XCTestCase {
         }.value
         XCTAssertEqual(status, 0)
         XCTAssertTrue((try? String(contentsOf: answer, encoding: .utf8))?.uppercased().contains("PONG") == true)
+        try await listener.stop()
     }
 
     func testLiveSharedPickerWithAppleAndOllama() async throws {
@@ -673,7 +1227,7 @@ final class LocalModelTests: XCTestCase {
         let started = try await integration.connect(executable: exe, models: [.init(alias: alias, name: "Apple Intelligence", context: native.context)],
                                                     endpoint: LocalResponsesClient.endpoint(port: port), apiKey: key, includeOllama: true)
         let listener = try XCTUnwrap(started)
-        defer { listener.task.cancel() }
+        defer { listener.cancelForegroundListener() }
         let remote = try CodexRPC(executable: exe, home: root)
         defer { remote.close() }
         let ids = try remote.modelIDs()
@@ -694,7 +1248,7 @@ final class LocalModelTests: XCTestCase {
             XCTAssertGreaterThan(appleRequests, 0, "The selected Apple model must have served the first chat.")
         }
         try integration.disable(executable: exe)
-        await listener.stop()
+        try await listener.stop()
         task.cancel()
         await task.value
         await native.release()
@@ -720,7 +1274,7 @@ final class LocalModelTests: XCTestCase {
         let state = LoopState(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)), integration: integration)
         state.addModels([folder])
         state.savePort(Int.random(in: 30000...50000))
-        XCTAssertEqual(state.selectionName, folder.lastPathComponent)
+        XCTAssertEqual(state.selectionName, try LocalModel(file: folder).libraryName)
         state.start()
         while state.phase == .starting { try await Task.sleep(for: .milliseconds(25)) }
         let answer = try await state.test("What is two plus two? Answer briefly.")
@@ -746,6 +1300,72 @@ final class LocalModelTests: XCTestCase {
             XCTAssertEqual(try rpc.userConfig().value(at: "model") as? String, "gpt-fixture")
         }
         await state.stop()
+    }
+
+    func testClaudeMessagesPreserveToolHistory() throws {
+        let converted = try ClaudeGateway.convert([
+            "system": [["type": "text", "text": "Local instructions"]],
+            "messages": [
+                ["role": "user", "content": "Read the file."],
+                ["role": "assistant", "content": [["type": "tool_use", "name": "Read", "id": "tool1", "input": ["path": "a"]]]],
+                ["role": "user", "content": [["type": "tool_result", "tool_use_id": "tool1", "content": "found it"]]]],
+            "tools": [["name": "Read", "input_schema": ["type": "object"]]], "max_tokens": 64])
+        let request = try XCTUnwrap(JSONSerialization.jsonObject(with: converted) as? [String: Any])
+        let items = try XCTUnwrap(request["input"] as? [[String: Any]])
+        XCTAssertEqual(request["instructions"] as? String, "Local instructions")
+        XCTAssertEqual(items.count, 3)
+        XCTAssertEqual(items[1]["call_id"] as? String, "tool1")
+        XCTAssertEqual(items[2]["output"] as? String, "found it")
+        XCTAssertEqual(request["max_output_tokens"] as? Int, 64)
+    }
+
+    func testClaudeCodeLiveLocalSession() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let executable = env["LIT_LOOP_CLAUDE_CLIENT"] else { throw XCTSkip("Supply the Claude Code executable for a live session.") }
+        let root = FileManager.default.temporaryDirectory.appending(path: "Claude's project " + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = LoopState(defaults: defaults, integration: .init(support: root, codexHome: root), defaultModelDirectory: root)
+        var aliases = NativeModel.systemUnavailable == nil ? ["lit-loop-apple"] : []
+        if let path = env["LIT_LOOP_MLX_FIXTURE"] {
+            state.addModels([URL(filePath: path, directoryHint: .isDirectory)])
+            aliases.append(try XCTUnwrap(state.selectedModel?.alias))
+        }
+        XCTAssertFalse(aliases.isEmpty)
+        let connection = try await state.connectClaude()
+        do {
+            let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(connection.port)/v1/messages"))
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            let (_, unauthorized) = try await URLSession.shared.data(for: req)
+            XCTAssertEqual((unauthorized as? HTTPURLResponse)?.statusCode, 401)
+            for alias in aliases {
+                let script = ClaudeCodeLauncher.script(executable: URL(filePath: executable), folder: root, port: connection.port, key: connection.key, model: alias)
+                let command = root.appending(path: "session.command")
+                try script.write(to: command, atomically: true, encoding: .utf8)
+                let reply = try await Task.detached {
+                    let log = root.appending(path: "reply.log")
+                    let handle = try LoopPaths.openLog(log)
+                    defer { try? handle.close() }
+                    let status = try RuntimeCommand.run(URL(filePath: "/bin/zsh"), [command.path, "-p", "--no-session-persistence", "What is two plus two? Answer in one word."], log: handle, timeout: 90,
+                        environment: ["PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "HOME": root.path, "CLAUDE_CONFIG_DIR": root.appending(path: ".claude").path])
+                    let output = try String(contentsOf: log, encoding: .utf8)
+                    guard status == 0 else { throw LoopError("Claude Code exited with \(status): \(output.prefix(600))") }
+                    return output
+                }.value
+                print("Claude Code \(alias) reply: \(reply.prefix(300))")
+                XCTAssertTrue(reply.lowercased().contains("four") || reply.contains("4"), reply)
+            }
+        } catch {
+            await state.disconnectClaude()
+            throw error
+        }
+        await state.disconnectClaude()
+        XCTAssertNil(state.claudeConnection)
+        XCTAssertFalse(state.linked)
     }
 
     func testLiveBridgeProtocol() async throws {

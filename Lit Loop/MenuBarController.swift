@@ -48,6 +48,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(.sectionHeader(title: "Lit Loop"))
         menu.addItem(withTitle: "Open Lit Loop", action: #selector(openWindow), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Models…", action: #selector(openModels), keyEquivalent: "").target = self
+        let browse = menu.addItem(withTitle: "Browse models", action: #selector(openModelCatalog), keyEquivalent: "")
+        browse.target = self
+        browse.subtitle = "Full catalog on the web"
+        browse.image = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil)
         menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Lit Loop", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q").target = NSApp
@@ -112,6 +116,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func openModels() {
         navigation.section = .models
         openWindow()
+    }
+
+    @objc private func openModelCatalog() {
+        NSWorkspace.shared.open(URL(string: "https://thierryc.github.io/lit-loop-site/apple-mlx-models.html")!)
     }
 
     @objc private func openSettings() {

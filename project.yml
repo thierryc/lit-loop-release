@@ -6,6 +6,10 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
+configs:
+  Debug: debug
+  Release: release
+  PCC Test: release
 packages:
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
@@ -23,8 +27,9 @@ packages:
     url: https://github.com/ml-explore/mlx-swift-lm
     revision: 6759555f2bd8f18c242102d73d149efde9f2f2e0
   swift-transformers:
-    url: https://github.com/huggingface/swift-transformers
-    exactVersion: 1.3.5
+    path: Dependencies/swift-transformers
+  swift-huggingface:
+    path: Dependencies/swift-huggingface
 targets:
   Lit Loop:
     type: application
@@ -48,14 +53,29 @@ targets:
         product: MLXHuggingFace
       - package: swift-transformers
         product: Tokenizers
+      - package: swift-huggingface
+        product: HuggingFace
     sources:
       - path: Lit Loop
+      - path: Support/start-model.py
+        buildPhase: resources
+      - path: docs/codex-recovery.md
+        buildPhase: resources
       - path: LICENSE
         buildPhase: resources
       - path: Design/Lit Loop.icon
         type: file
         buildPhase: resources
     postBuildScripts:
+      - name: Embed Codex picker launch agent
+        script: |
+          set -eu
+          mkdir -p "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Library/LaunchAgents"
+          /usr/bin/install -m 644 "$SCRIPT_INPUT_FILE_0" "$SCRIPT_OUTPUT_FILE_0"
+        inputFiles:
+          - "$(SRCROOT)/Support/studio.litsquare.LitLocalLoop.codex-picker.plist"
+        outputFiles:
+          - "$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Library/LaunchAgents/studio.litsquare.LitLocalLoop.codex-picker.plist"
       - name: Embed isolated speech runtime
         script: /bin/sh "$SRCROOT/Support/embed-transcriber.sh"
         inputFiles:
@@ -70,6 +90,10 @@ targets:
       path: Support/Info.plist
       properties:
         CFBundleDisplayName: "$(PRODUCT_NAME)"
+        CFBundleURLTypes:
+          - CFBundleURLName: studio.litsquare.LitLocalLoop.download
+            CFBundleTypeRole: Viewer
+            CFBundleURLSchemes: [litloop]
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         SUFeedURL: "https://raw.githubusercontent.com/thierryc/lit-loop-release/HEAD/appcast.xml"
@@ -87,7 +111,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: studio.litsquare.LitLocalLoop
         PRODUCT_NAME: Lit Loop
         MARKETING_VERSION: "1.2.0"
-        CURRENT_PROJECT_VERSION: "30"
+        CURRENT_PROJECT_VERSION: "39"
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         ENABLE_APP_SANDBOX: NO
         ENABLE_HARDENED_RUNTIME: YES
@@ -101,6 +125,13 @@ targets:
           CODE_SIGN_STYLE: Manual
           CODE_SIGN_IDENTITY: "Developer ID Application"
           DEVELOPMENT_TEAM: N9U29A4T8J
+        PCC Test:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: "Apple Development"
+          CODE_SIGN_ENTITLEMENTS: Support/PrivateCloudCompute.entitlements
+          DEVELOPMENT_TEAM: N9U29A4T8J
+          PROVISIONING_PROFILE_SPECIFIER: "$(LIT_LOOP_PCC_PROFILE)"
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) LIT_LOOP_PCC_TEST"
     scheme:
       gatherCoverageData: false
       testTargets:
@@ -117,3 +148,9 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: studio.litsquare.LitLocalLoopTests
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Lit Loop.app/Contents/MacOS/Lit Loop"
         BUNDLE_LOADER: "$(TEST_HOST)"
+      configs:
+        PCC Test:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: "Apple Development"
+          DEVELOPMENT_TEAM: N9U29A4T8J
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) LIT_LOOP_PCC_TEST"

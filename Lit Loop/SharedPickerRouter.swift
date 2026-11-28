@@ -6,9 +6,17 @@ import libzstd
 
 /// One Codex Responses endpoint. Local model IDs share a loopback runtime.
 struct SharedPickerRouter: Sendable {
-    let runtime: URL
-    let runtimeKey: String
-    struct Routes: Sendable, Equatable {
+    struct Runtime: Sendable, Equatable, Codable {
+        let endpoint: URL
+        let key: String
+    }
+
+    struct Configuration: Sendable {
+        let routes: Routes
+        let runtime: Runtime?
+    }
+
+    struct Routes: Sendable, Equatable, Codable {
         let openAI: URL
         let openAIModels: Set<String>
         let ollama: URL?
@@ -33,12 +41,19 @@ struct SharedPickerRouter: Sendable {
     }
 
     let routing: RoutingTable
-    private let prefix = "/" + UUID().uuidString.lowercased() + "/v1"
+    private let loadConfiguration: @Sendable () async throws -> Configuration
 
     init(runtime: URL, runtimeKey: String, routes: Routes) {
-        self.runtime = runtime
-        self.runtimeKey = runtimeKey
+        let routing = RoutingTable(routes)
+        self.routing = routing
+        self.loadConfiguration = {
+            Configuration(routes: await routing.routes, runtime: Runtime(endpoint: runtime, key: runtimeKey))
+        }
+    }
+
+    init(routes: Routes, loadConfiguration: @escaping @Sendable () async throws -> Configuration) {
         self.routing = RoutingTable(routes)
+        self.loadConfiguration = loadConfiguration
     }
 
     struct Listener: Sendable {
@@ -52,17 +67,18 @@ struct SharedPickerRouter: Sendable {
         }
     }
 
-    func start() async throws -> Listener {
+    func start(port: Int = 0, id: UUID = UUID()) async throws -> Listener {
+        let prefix = "/" + id.uuidString.lowercased() + "/v1"
         let (ports, ready) = AsyncThrowingStream<Int, Error>.makeStream()
         let task = Task {
             let client = HTTPClient(eventLoopGroupProvider: .singleton, configuration: .init(redirectConfiguration: .disallow))
             let router = Router()
             for method in [HTTPRequest.Method.post, .get, .delete, .head] {
                 router.on(RouterPath(prefix + "/**"), method: method) { req, _ in
-                    try await forward(req, client: client)
+                    try await forward(req, client: client, prefix: prefix)
                 }
             }
-            let app = Application(router: router, configuration: .init(address: .hostname("127.0.0.1", port: 0))) { channel in
+            let app = Application(router: router, configuration: .init(address: .hostname("127.0.0.1", port: port))) { channel in
                 if let port = channel.localAddress?.port { ready.yield(port) }
                 ready.finish()
             }
@@ -82,7 +98,7 @@ struct SharedPickerRouter: Sendable {
         }
     }
 
-    private func forward(_ req: Request, client: HTTPClient) async throws -> Response {
+    private func forward(_ req: Request, client: HTTPClient, prefix: String) async throws -> Response {
         guard req.headers[.origin] == nil, req.head.authority?.hasPrefix("127.0.0.1:") == true else {
             return Response(status: .forbidden)
         }
@@ -112,11 +128,23 @@ struct SharedPickerRouter: Sendable {
             jsonBody = json
             model = json["model"] as? String
         }
-        let routes = await routing.routes
+        let configuration = try await loadConfiguration()
+        let routes = configuration.routes
         let local = model.map(routes.localModels.contains) ?? false
         let llamaModel = routes.llama?.models.first { $0.alias == model }
-        if (local || llamaModel != nil) && (suffix != "/responses" || req.method != .post) { return Response(status: .notImplemented) }
-        guard let destination = local ? runtime : routes.upstream(for: model) else {
+        let ollama = model.map(routes.ollamaModels.contains) ?? false
+        if (local || ollama || llamaModel != nil) && configuration.runtime == nil {
+            return Response(
+                status: .serviceUnavailable,
+                headers: [.contentType: "application/json"],
+                body: .init(byteBuffer: .init(string: #"{"error":{"code":"lit_loop_closed","message":"Open Lit Loop to use this local model."}}"#))
+            )
+        }
+        if local && (req.method != .post || !["/responses", "/responses/compact"].contains(suffix)) {
+            return Response(status: .notImplemented)
+        }
+        if llamaModel != nil && (suffix != "/responses" || req.method != .post) { return Response(status: .notImplemented) }
+        guard let destination = local ? configuration.runtime?.endpoint : routes.upstream(for: model) else {
             return Response(status: .badRequest)
         }
         // A Responses submission without a model cannot be assigned to an upstream.
@@ -125,7 +153,7 @@ struct SharedPickerRouter: Sendable {
         outbound.method = .init(rawValue: req.method.rawValue)
         let excluded = ["connection", "host", "content-length", "transfer-encoding", "keep-alive", "upgrade", "proxy-authorization", "proxy-connection", "te", "trailer"]
         if local || llamaModel != nil || destination == routes.ollama {
-            if local { outbound.headers.add(name: "Authorization", value: "Bearer " + runtimeKey) }
+            if local, let runtime = configuration.runtime { outbound.headers.add(name: "Authorization", value: "Bearer " + runtime.key) }
             outbound.headers.add(name: "Content-Type", value: "application/json")
             if let accept = req.headers[.accept] { outbound.headers.add(name: "Accept", value: accept) }
         } else {
@@ -133,9 +161,24 @@ struct SharedPickerRouter: Sendable {
                 outbound.headers.add(name: header.name.rawName, value: header.value)
             }
         }
-        if let llamaModel, var payload = jsonBody {
+        var companionBody: [String: Any]?
+        if (llamaModel != nil || destination == routes.ollama), suffix == "/responses",
+           req.method == .post, let jsonBody {
+            do {
+                companionBody = try CodexResponsesInput.normalizeDelegations(in: jsonBody)
+            } catch let error as CodexResponsesInput.UnreadableDelegation {
+                let data = try JSONSerialization.data(withJSONObject: [
+                    "error": ["code": CodexResponsesInput.UnreadableDelegation.code, "message": error.localizedDescription]
+                ])
+                return Response(status: .badRequest, headers: [.contentType: "application/json"],
+                                body: .init(byteBuffer: .init(bytes: data)))
+            }
+        }
+        if let llamaModel, var payload = companionBody ?? jsonBody {
             payload["model"] = llamaModel.name
             outbound.body = .bytes(ByteBuffer(bytes: try JSONSerialization.data(withJSONObject: payload)))
+        } else if let companionBody {
+            outbound.body = .bytes(ByteBuffer(bytes: try JSONSerialization.data(withJSONObject: companionBody)))
         } else if body.readableBytes > 0 {
             outbound.body = .bytes(body)
         }

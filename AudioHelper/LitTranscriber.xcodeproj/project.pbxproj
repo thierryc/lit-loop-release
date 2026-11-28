@@ -8,15 +8,19 @@
 
 /* Begin PBXBuildFile section */
 		06906EE20FEEB3A1743BA3A0 /* Transcriber.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3967A6EB2B64A50CCDE6E50E /* Transcriber.swift */; };
-		5D5B7B7CF6A2FA50CAF7B662 /* MLXAudioSTT in Frameworks */ = {isa = PBXBuildFile; productRef = 1B7D48928C23045912D4B8A9 /* MLXAudioSTT */; };
+		5D5B7B7CF6A2FA50CAF7B662 /* Transformers in Frameworks */ = {isa = PBXBuildFile; productRef = BC085FDB86ABF0834DB22808 /* Transformers */; };
+		5D6F9E23EA3299E38CE2020C /* MLXAudioCore in Frameworks */ = {isa = PBXBuildFile; productRef = CE6F6553F6D31529E95577E8 /* MLXAudioCore */; };
 		615FCFE123AAE382031771E5 /* MLX-Audio-License.txt in Resources */ = {isa = PBXBuildFile; fileRef = 031B5DE4AA975E484F302751 /* MLX-Audio-License.txt */; };
-		B4B94315BD73B18DDFC4F633 /* MLXAudioCore in Frameworks */ = {isa = PBXBuildFile; productRef = CE6F6553F6D31529E95577E8 /* MLXAudioCore */; };
+		64D8A9CE02B67F89622FFE70 /* MLXAudioSTT in Frameworks */ = {isa = PBXBuildFile; productRef = 1B7D48928C23045912D4B8A9 /* MLXAudioSTT */; };
+		B4B94315BD73B18DDFC4F633 /* HuggingFace in Frameworks */ = {isa = PBXBuildFile; productRef = 548E23F310255C9041F9580A /* HuggingFace */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		031B5DE4AA975E484F302751 /* MLX-Audio-License.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "MLX-Audio-License.txt"; sourceTree = "<group>"; };
 		3967A6EB2B64A50CCDE6E50E /* Transcriber.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Transcriber.swift; sourceTree = "<group>"; };
+		590F32C7D6E61095F47AFFFF /* swift-huggingface */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "swift-huggingface"; path = "../Dependencies/swift-huggingface"; sourceTree = SOURCE_ROOT; };
 		62DCC34454241B3FC519A997 /* LitTranscriber.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LitTranscriber.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		98BACE20E2B4FEE0482E53FA /* swift-transformers */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "swift-transformers"; path = "../Dependencies/swift-transformers"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -24,8 +28,10 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				5D5B7B7CF6A2FA50CAF7B662 /* MLXAudioSTT in Frameworks */,
-				B4B94315BD73B18DDFC4F633 /* MLXAudioCore in Frameworks */,
+				5D5B7B7CF6A2FA50CAF7B662 /* Transformers in Frameworks */,
+				B4B94315BD73B18DDFC4F633 /* HuggingFace in Frameworks */,
+				64D8A9CE02B67F89622FFE70 /* MLXAudioSTT in Frameworks */,
+				5D6F9E23EA3299E38CE2020C /* MLXAudioCore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -40,6 +46,15 @@
 			path = Sources;
 			sourceTree = "<group>";
 		};
+		522B716F304A58C1E3114CC9 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				590F32C7D6E61095F47AFFFF /* swift-huggingface */,
+				98BACE20E2B4FEE0482E53FA /* swift-transformers */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
 		9656C69487183D485BCBC836 /* Resources */ = {
 			isa = PBXGroup;
 			children = (
@@ -51,6 +66,7 @@
 		B9BD2C9EE50FACD85DCCB8D4 = {
 			isa = PBXGroup;
 			children = (
+				522B716F304A58C1E3114CC9 /* Packages */,
 				9656C69487183D485BCBC836 /* Resources */,
 				203D04BB2E5FC10E561FDCAB /* Sources */,
 				EBAB1B0B241D6A7964F0BA03 /* Products */,
@@ -82,6 +98,8 @@
 			);
 			name = LitTranscriber;
 			packageProductDependencies = (
+				BC085FDB86ABF0834DB22808 /* Transformers */,
+				548E23F310255C9041F9580A /* HuggingFace */,
 				1B7D48928C23045912D4B8A9 /* MLXAudioSTT */,
 				CE6F6553F6D31529E95577E8 /* MLXAudioCore */,
 			);
@@ -111,6 +129,8 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				82F0F1C07C275124A1985B45 /* XCRemoteSwiftPackageReference "mlx-audio-swift" */,
+				294D2F70CE8E34CCE57B1388 /* XCLocalSwiftPackageReference "../Dependencies/swift-huggingface" */,
+				F55869E07DCE0F88D3B82FF9 /* XCLocalSwiftPackageReference "../Dependencies/swift-transformers" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = EBAB1B0B241D6A7964F0BA03 /* Products */;
@@ -327,6 +347,17 @@
 		};
 /* End XCConfigurationList section */
 
+/* Begin XCLocalSwiftPackageReference section */
+		294D2F70CE8E34CCE57B1388 /* XCLocalSwiftPackageReference "../Dependencies/swift-huggingface" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "../Dependencies/swift-huggingface";
+		};
+		F55869E07DCE0F88D3B82FF9 /* XCLocalSwiftPackageReference "../Dependencies/swift-transformers" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "../Dependencies/swift-transformers";
+		};
+/* End XCLocalSwiftPackageReference section */
+
 /* Begin XCRemoteSwiftPackageReference section */
 		82F0F1C07C275124A1985B45 /* XCRemoteSwiftPackageReference "mlx-audio-swift" */ = {
 			isa = XCRemoteSwiftPackageReference;
@@ -343,6 +374,14 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 82F0F1C07C275124A1985B45 /* XCRemoteSwiftPackageReference "mlx-audio-swift" */;
 			productName = MLXAudioSTT;
+		};
+		548E23F310255C9041F9580A /* HuggingFace */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = HuggingFace;
+		};
+		BC085FDB86ABF0834DB22808 /* Transformers */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = Transformers;
 		};
 		CE6F6553F6D31529E95577E8 /* MLXAudioCore */ = {
 			isa = XCSwiftPackageProductDependency;

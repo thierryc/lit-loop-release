@@ -1,9 +1,31 @@
 import Foundation
 
 struct LocalModel: Codable, Identifiable, Equatable, Sendable {
-    let id: UUID
+    private(set) var id: UUID
     private(set) var file: URL
     let catalogID: String?
+    private let ownsFiles: Bool?
+    private let sharedFileSizes: [String: Int64]?
+
+    var isSharedSnapshot: Bool {
+        sharedFileSizes != nil || (!isManaged && catalogID != nil && file.deletingLastPathComponent().lastPathComponent == "snapshots")
+    }
+
+    // A cache prune can remove individual blobs while leaving the revision directory in place.
+    private var hasSnapshotFiles: Bool {
+        guard isSharedSnapshot else { return true }
+        if let sizes = sharedFileSizes ?? CatalogModel.all.first(where: { $0.id == catalogID }).map({
+            Dictionary(uniqueKeysWithValues: $0.files.map { ($0.name, $0.bytes) })
+        }) {
+            return sizes.allSatisfy { name, bytes in
+                let url = file.appending(path: name).resolvingSymlinksInPath()
+                let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                return values?.isRegularFile == true && values?.fileSize.map(Int64.init) == bytes
+            }
+        }
+        // Older custom-link records predate stored manifests. Validate their MLX folder structure.
+        return (try? LocalModel(file: file)) != nil
+    }
 
     // Optional fields keep the original {id,file,catalogID} records decodable.
     private var recordedKind: MLXModelKind?
@@ -22,11 +44,17 @@ struct LocalModel: Codable, Identifiable, Equatable, Sendable {
         case .decision: return [.decision]
         }
     }
-    var isManaged: Bool { isMLX && catalogID != nil }
+    var isManaged: Bool { isMLX && (ownsFiles ?? (catalogID != nil)) }
     var isAvailable: Bool {
         guard FileManager.default.isReadableFile(atPath: file.path) else { return false }
         return (volumeID == nil || (try? file.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString) == volumeID) &&
-            (fileNumber == nil || ModelDirectory.fileNumber(file) == fileNumber)
+            (fileNumber == nil || ModelDirectory.fileNumber(file) == fileNumber) && hasSnapshotFiles
+    }
+
+    func keepingLibraryID(_ id: UUID) -> Self {
+        var copy = self
+        copy.id = id
+        return copy
     }
 
     // The volume ID and inode survive directory renames, including mount-point renames.
@@ -73,6 +101,8 @@ struct LocalModel: Codable, Identifiable, Equatable, Sendable {
         }
         return file.lastPathComponent
     }
+    var recommendedForPicker: Bool { catalogID.map(CatalogModel.recommendedPickerIDs.contains) ?? false }
+
     var libraryName: String {
         switch catalogID {
         case "qwen3-8b-q4": "Qwen3-8B"
@@ -105,7 +135,9 @@ struct LocalModel: Codable, Identifiable, Equatable, Sendable {
         return "[lit-local-loop/\(id.uuidString.lowercased()):GGUF]\nmodel = " + path + "\n"
     }
 
-    init(file: URL, catalogID: String? = nil, id: UUID = UUID()) throws {
+    init(file: URL, catalogID: String? = nil, id: UUID = UUID(), ownsFiles: Bool = false, sharedFiles: [CatalogModel.File]? = nil) throws {
+        self.sharedFileSizes = sharedFiles.map { Dictionary(uniqueKeysWithValues: $0.map { ($0.name, $0.bytes) }) }
+        self.ownsFiles = ownsFiles
         let file = file.standardizedFileURL
         if (try? file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
             let contents = try FileManager.default.contentsOfDirectory(atPath: file.path)

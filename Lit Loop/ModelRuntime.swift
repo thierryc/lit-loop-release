@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-struct LocalModelDescriptor: Sendable, Equatable {
+struct LocalModelDescriptor: Sendable, Equatable, Codable {
     let alias: String
     let name: String
     let context: Int

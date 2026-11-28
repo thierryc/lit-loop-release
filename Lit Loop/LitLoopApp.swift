@@ -6,6 +6,7 @@ enum AppSection: String, CaseIterable, Identifiable {
     case apps = "Apps"
     case models = "Models"
     case settings = "Settings"
+    case help = "Help"
 
     static let preference = "navigation.section"
     var id: Self { self }
@@ -15,6 +16,7 @@ enum AppSection: String, CaseIterable, Identifiable {
         case .apps: "square.grid.2x2"
         case .models: "square.3.layers.3d"
         case .settings: "gearshape"
+        case .help: "questionmark.circle"
         }
     }
 }
@@ -23,6 +25,18 @@ enum AppSection: String, CaseIterable, Identifiable {
 @Observable
 final class WindowNavigation {
     private let defaults: UserDefaults
+    var recoveryGuide: URL?
+    var downloadFocus: DownloadFocus?
+
+    struct DownloadFocus: Equatable {
+        let modelID: CatalogModel.ID
+        private let requestID = UUID()
+    }
+
+    func showConnectionHelp() {
+        recoveryGuide = Bundle.main.url(forResource: "codex-recovery", withExtension: "md")
+    }
+
     var section: AppSection {
         didSet {
             if section != oldValue { defaults.set(section.rawValue, forKey: AppSection.preference) }
@@ -41,6 +55,28 @@ final class WindowNavigation {
 }
 
 @main
+enum LitLoopEntry {
+    @MainActor
+    static func main() {
+        let arguments = CommandLine.arguments.dropFirst()
+        guard arguments.first == BackgroundPicker.launchArgument else {
+            LitLoopApp.main()
+            return
+        }
+        let support = arguments.dropFirst().first.map { URL(filePath: $0, directoryHint: .isDirectory) } ?? LoopPaths.support
+        Task.detached {
+            do {
+                try await BackgroundPicker.run(support: support)
+                exit(EXIT_SUCCESS)
+            } catch {
+                FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+                exit(EXIT_FAILURE)
+            }
+        }
+        dispatchMain()
+    }
+}
+
 struct LitLoopApp: App {
     @NSApplicationDelegateAdaptor(LoopAppDelegate.self) private var delegate
     @Environment(\.openWindow) private var openWindow
@@ -71,7 +107,7 @@ struct LitLoopApp: App {
 
 @MainActor
 final class LoopAppDelegate: NSObject, NSApplicationDelegate {
-    let state = LoopState()
+    let state = LoopState(integration: .init(backgroundPickerService: .launchAgent))
     let navigation = WindowNavigation()
     var showMainWindow: (() -> Void)?
     private var menuBar: MenuBarController?
@@ -101,6 +137,24 @@ final class LoopAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls where url.scheme == "litloop" {
+            navigation.section = .models
+            do {
+                let model = try state.openCatalogDownload(url)
+                navigation.downloadFocus = .init(modelID: model.id)
+            } catch {
+                if let active = state.downloadingID,
+                   CatalogModel.all.contains(where: { $0.id == active }) {
+                    navigation.downloadFocus = .init(modelID: active)
+                }
+                state.notice = error.localizedDescription
+            }
+            showMainWindow?()
+            application.activate()
+        }
+    }
+
     @objc private func volumeDidChange(_ notification: Notification) {
         Task { await state.refreshModelLibrary() }
     }
@@ -117,18 +171,60 @@ final class LoopAppDelegate: NSObject, NSApplicationDelegate {
         guard !testHost else { return .terminateNow }
         guard !isPreparing else { return .terminateLater }
         isPreparing = true
+        if state.hasCodexConnectionToRestore && !confirmQuit(sender) {
+            isPreparing = false
+            return .terminateCancel
+        }
         Task {
             let ready = await state.prepareToQuit()
+            let failure = ready ? nil : state.notice
+            if !ready { state.notice = nil }
             isPreparing = false
             sender.reply(toApplicationShouldTerminate: ready)
-            if !ready {
-                let alert = NSAlert()
-                alert.messageText = "Lit Loop is still open"
-                alert.informativeText = "Finish the current operation or turn off the Codex connection, then quit again."
-                NSApp.activate()
-                alert.runModal()
-            }
+            if !ready { showQuitFailure(failure, application: sender) }
         }
         return .terminateLater
+    }
+
+    static func quitConfirmationAlert(keepPicker: Bool = false) -> NSAlert {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = keepPicker ? "Quit Lit Loop?" : "Disconnect ChatGPT and quit Lit Loop?"
+        if keepPicker {
+            alert.informativeText = """
+            ChatGPT will stay open and keep its model list. Work using local models may stop. Reopen Lit Loop to use those models again.
+            """
+        } else {
+            alert.informativeText = """
+            Lit Loop will restore your previous Codex settings and leave ChatGPT open. A task using a local model may stop.
+
+            To use local models again, reopen Lit Loop, choose Apps → ChatGPT → Connect, then start a new Codex chat.
+            """
+        }
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        let quit = alert.addButton(withTitle: keepPicker ? "Quit Lit Loop" : "Disconnect and Quit")
+        quit.hasDestructiveAction = true
+        quit.keyEquivalent = ""
+        return alert
+    }
+
+    private func confirmQuit(_ application: NSApplication) -> Bool {
+        application.activate()
+        return Self.quitConfirmationAlert(keepPicker: state.keepsCodexPickerOnQuit).runModal() == .alertSecondButtonReturn
+    }
+
+    private func showQuitFailure(_ detail: String?, application: NSApplication) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Lit Loop is still open"
+        alert.informativeText = detail ?? "Finish the current operation and try quitting again."
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Connection Help")
+        application.activate()
+        if alert.runModal() == .alertSecondButtonReturn {
+            navigation.section = .apps
+            showMainWindow?()
+            navigation.showConnectionHelp()
+        }
     }
 }

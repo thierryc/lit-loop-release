@@ -57,9 +57,20 @@ struct SettingsView: View {
                         Button("Retry") { Task { await state.retryModelDirectory() } }
                     }
                 }
-                Text("Changing this folder applies to future downloads. Existing models stay in their current locations.")
+                Toggle("Save new downloads to the Hugging Face cache", isOn: Binding(
+                    get: { state.saveDownloadsToHub }, set: state.setSaveDownloadsToHub
+                ))
+                .toggleStyle(.switch)
+                if state.saveDownloadsToHub {
+                    LabeledContent("Hugging Face cache") {
+                        let path = state.hubCacheDirectory.path(percentEncoded: false)
+                        Text(path).truncationMode(.middle).lineLimit(1).help(path).textSelection(.enabled)
+                    }
+                }
+                Text("Compatible apps can reuse models saved in the Hugging Face cache. Changes to the destination apply to future downloads.")
                     .font(.callout).foregroundStyle(.secondary)
             }
+            OllamaContextSettings(state: state)
             Section("Network") {
                 LabeledContent("Server port") {
                     TextField("Server port", text: $port)
@@ -126,6 +137,79 @@ struct SettingsView: View {
         let folder: URL
         let issue: String?
         let phase: ScenePhase
+    }
+}
+
+private struct OllamaContextSettings: View {
+    let state: LoopState
+    @Environment(\.scenePhase) private var phase
+    @State private var report: OllamaContextReport?
+    @State private var refresh = 0
+
+    var body: some View {
+        Section("Ollama context") {
+            Text("The context includes instructions, chat history, tool definitions, and room for the reply. Codex’s picker limit, Ollama’s current allocation, and the model’s maximum can differ.")
+                .font(.callout).foregroundStyle(.secondary)
+            if let report {
+                if !report.serverResponded {
+                    Text("Ollama’s local server did not respond. Start Ollama and refresh to check its current allocation.")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else if report.rows.isEmpty {
+                    Text("No Ollama models are running or listed in the Codex picker.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                ForEach(report.rows) { model in
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(model.name).font(.headline).accessibilityAddTraits(.isHeader)
+                        if let picker = model.pickerContext {
+                            LabeledContent("Codex picker context", value: tokens(picker))
+                        }
+                        if model.isCloud {
+                            LabeledContent("Allocation", value: "Managed by Ollama Cloud")
+                        } else {
+                            LabeledContent("Allocated by Ollama", value: allocation(for: model, in: report))
+                            if let maximum = model.modelMaximum {
+                                LabeledContent("Model maximum", value: tokens(maximum))
+                            }
+                            if let override = model.modelOverride {
+                                LabeledContent("Model context override", value: tokens(override))
+                            }
+                        }
+                    }
+                }
+            } else {
+                ProgressView("Checking Ollama…").controlSize(.small)
+            }
+            HStack {
+                Button("Refresh Ollama Context", systemImage: "arrow.clockwise") { refresh += 1 }
+                    .disabled(report == nil)
+                CompanionButton(app: .ollama)
+            }
+            Text("In Ollama, go to Settings → Context length to change the allocation. Larger contexts use more memory.")
+                .font(.callout).foregroundStyle(.secondary)
+            Link("About context length in Ollama", destination: URL(string: "https://docs.ollama.com/context-length")!)
+        }
+        .task(id: RefreshCheck(phase: phase, refresh: refresh, models: state.pickerOllamaModels, enabled: state.ollamaEnabled)) {
+            guard phase == .active || report == nil else { return }
+            report = nil
+            let result = await state.ollamaContextReport()
+            if !Task.isCancelled { report = result }
+        }
+    }
+
+    private func tokens(_ count: Int) -> String { "\(count.formatted()) tokens" }
+
+    private func allocation(for model: OllamaContextReport.Row, in report: OllamaContextReport) -> String {
+        if let context = model.allocatedContext { return tokens(context) }
+        if !report.serverResponded { return "Unavailable" }
+        return model.isLoaded ? "Unreported" : "Model unloaded"
+    }
+
+    private struct RefreshCheck: Equatable {
+        let phase: ScenePhase
+        let refresh: Int
+        let models: [String]
+        let enabled: Bool
     }
 }
 

@@ -48,7 +48,7 @@ final class NativeResponseInputTests: XCTestCase {
             let items = subagentContext() + [["type": "agent_message", "content": parts]]
             let data = try body(items)
             let options = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-            return try NativeResponses.prepareDelegations(in: options, original: data)
+            return try NativeResponses.prepareInput(in: options, original: data)
         }
         XCTAssertThrowsError(try prepare(header)) { XCTAssertTrue($0 is NativeResponses.UnreadableDelegation) }
         let data = try prepare(header + [["type": "input_text", "text": "Add 12 and 15."]])
@@ -83,6 +83,109 @@ final class NativeResponseInputTests: XCTestCase {
         }
     }
 
+    func testDesktopThreadHandoffUsesOnlyThePlainTextPrompt() throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("Requires Foundation Models") }
+        let prompt = "Use README.md. Explain the next step.\nKeep the same project."
+        let delegation: [String: Any] = [
+            "type": "function_call_output", "name": "create_thread", "namespace": "codex_app",
+            "output": """
+                <codex_delegation>
+                  <source_thread_id>01234567-89ab-4cde-8fab-0123456789ab</source_thread_id>
+                  <input>\(prompt)</input>
+                </codex_delegation>
+                """
+        ]
+        let payload = try body(subagentContext() + [delegation])
+        let options = try XCTUnwrap(JSONSerialization.jsonObject(with: payload) as? [String: Any])
+        let normalized = try NativeResponses.prepareInput(in: options, original: payload)
+        let decoded = try NativeResponses.decode(normalized)
+        XCTAssertEqual(text(decoded.prompt), [prompt])
+        guard case .instructions(let instructions) = decoded.history.first else {
+            return XCTFail("Lost the original instructions")
+        }
+        XCTAssertEqual(text(instructions.segments), ["first\nsecond\nthird"])
+        XCTAssertNil(try CodexResponsesInput.delegatedMessage(from: delegation.merging(["call_id": "paired"], uniquingKeysWith: { _, new in new })))
+        XCTAssertNil(try CodexResponsesInput.delegatedMessage(from: delegation.merging(["namespace": "other"], uniquingKeysWith: { _, new in new })))
+        XCTAssertThrowsError(try CodexResponsesInput.delegatedMessage(from: delegation.merging(["output": "malformed"], uniquingKeysWith: { _, new in new })))
+    }
+
+    func testSharedPickerReturnsCompactionErrorBeforeStreaming() async throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("Requires Foundation Models") }
+        let (ports, ready) = AsyncThrowingStream<Int, Error>.makeStream()
+        var requests = 0
+        let bridge = NativeBridge(alias: "lit-loop-test", token: "test-key", port: 0, events: { _ in
+            requests += 1
+            return AsyncThrowingStream { continuation in
+                continuation.yield(.text("OK"))
+                continuation.finish()
+            }
+        }, boundPort: { port in
+            ready.yield(port)
+            ready.finish()
+        })
+        let server = Task {
+            do { try await bridge.run() } catch { ready.finish(throwing: error) }
+        }
+        defer { server.cancel() }
+        var portsIterator = ports.makeAsyncIterator()
+        let bound = try await portsIterator.next()
+        let port = try XCTUnwrap(bound)
+        let llama = LlamaServerCatalog(port: 2, models: [.init(alias: "llama.cpp/fixture", name: "fixture", context: 4096)])
+        let router = try await SharedPickerRouter(runtime: LocalResponsesClient.endpoint(port: port), runtimeKey: bridge.token,
+                                                  routes: .init(openAI: LocalResponsesClient.endpoint(port: 1),
+                                                                openAIModels: [], ollama: LocalResponsesClient.endpoint(port: 3),
+                                                                ollamaModels: ["ollama-fixture"], localModels: [bridge.alias],
+                                                                llama: llama)).start()
+        defer { router.task.cancel() }
+
+        func send(_ path: String, items: [[String: Any]], model: String? = nil) async throws -> (Data, Int) {
+            var request = URLRequest(url: router.endpoint.appending(path: path), timeoutInterval: 10)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: [
+                "model": model ?? bridge.alias, "stream": true, "input": items
+            ])
+            let (data, response) = try await URLSession.shared.data(for: request)
+            return (data, try XCTUnwrap(response as? HTTPURLResponse).statusCode)
+        }
+
+        let prompt = ["type": "message", "role": "user", "content": "Say OK."]
+        let encrypted = ["type": "compaction", "encrypted_content": "opaque-fixture"]
+        let trigger = ["type": "compaction_trigger"]
+        for (path, input, message) in [
+            ("responses", [encrypted, prompt], "encrypted summary"),
+            ("responses", [prompt, trigger], "doesn’t support remote compaction"),
+            ("responses/compact", [prompt], "doesn’t support remote compaction"),
+        ] {
+            let (data, status) = try await send(path, items: input)
+            XCTAssertEqual(status, 400)
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let error = try XCTUnwrap(object["error"] as? [String: String])
+            XCTAssertEqual(error["code"], "unsupported_compaction")
+            XCTAssertTrue(error["message"]?.contains(message) == true)
+            XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("opaque-fixture"))
+        }
+        let opaqueTask: [String: Any] = ["type": "agent_message", "content": [
+            ["type": "input_text", "text": "Message Type: NEW_TASK\nTask name: /root/test\nSender: /root\nPayload:\n"],
+            ["type": "encrypted_content", "encrypted_content": "AQIDBAUGBwgJCgsMDQ4PEA=="]
+        ]]
+        for alias in [bridge.alias, "ollama-fixture", "llama.cpp/fixture"] {
+            let (data, status) = try await send("responses", items: [opaqueTask], model: alias)
+            XCTAssertEqual(status, 400)
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let error = try XCTUnwrap(object["error"] as? [String: String])
+            XCTAssertEqual(error["code"], "unreadable_delegation")
+            XCTAssertTrue(error["message"]?.contains("paste the task directly") == true)
+            XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("AQIDBAUG"))
+        }
+        XCTAssertEqual(requests, 0)
+        let (fresh, status) = try await send("responses", items: [prompt])
+        XCTAssertEqual(status, 200)
+        XCTAssertTrue(String(decoding: fresh, as: UTF8.self).contains("response.completed"))
+        XCTAssertEqual(requests, 1)
+        await router.stop()
+    }
+
     func testSystemModelOverflowIsDistinctFromBridgeParsing() async throws {
         guard #available(macOS 26.4, *), NativeModel.systemUnavailable == nil else { throw XCTSkip("Requires an available Apple model") }
         let model = try NativeModel.system()
@@ -95,7 +198,97 @@ final class NativeResponseInputTests: XCTestCase {
             XCTAssertGreaterThan(overflow.input, overflow.capacity)
         }
         await model.release()
+
+        struct OverflowSelected: Error {}
+        do {
+            let events = NativeResponses.events(oversized, systemBudget: .default, overflowSession: { _, _ in
+                throw OverflowSelected()
+            }, makeSession: { _, _ in
+                XCTFail("An oversized request should not open the on-device session.")
+                return LanguageModelSession()
+            })
+            for try await _ in events { XCTFail("Received output from the routing probe") }
+            XCTFail("Expected the configured overflow session to be selected.")
+        } catch is OverflowSelected {
+            // This verifies routing without making a Private Cloud Compute request.
+        }
+        if !NativeModel.hasPrivateCloudComputeEntitlement {
+            XCTAssertFalse(NativeModel.privateCloudComputeAvailable)
+            XCTAssertThrowsError(try NativeModel.system(allowPrivateCloudCompute: true)) {
+                XCTAssertTrue($0.localizedDescription.contains("Apple-entitled"))
+            }
+        }
     }
+
+    func testDesktopGuideOverflowFallsBackToAnOnDeviceChat() async throws {
+        guard #available(macOS 26.4, *), NativeModel.systemUnavailable == nil else { throw XCTSkip("Requires an available Apple model") }
+        func part(_ text: String) -> [String: String] { ["type": "input_text", "text": text] }
+        let policy = "<permissions instructions>Keep approval checks enabled.</permissions instructions>"
+        let guide = "<app-context>\n# Codex desktop context\n" + String(repeating: " help ", count: 8_000) + "\n</app-context>"
+        let prompt = "Say hello."
+        let items: [[String: Any]] = [
+            ["type": "message", "role": "developer", "content": [part(guide), part(policy)]],
+            ["type": "message", "role": "user", "content": [part(prompt)]]
+        ]
+        var request: [String: Any] = ["model": NativeModel.onDeviceAlias, "input": items, "tool_choice": "auto",
+                                     "max_output_tokens": 20]
+        let payload = try JSONSerialization.data(withJSONObject: request)
+        let fallback = try XCTUnwrap(NativeResponses.desktopChatFallback(payload))
+        let decoded = try NativeResponses.decode(fallback)
+        guard case .instructions(let instructions) = decoded.history.first else { return XCTFail("Missing instructions") }
+        XCTAssertTrue(text(instructions.segments).joined().contains(policy))
+        XCTAssertFalse(text(instructions.segments).joined().contains(guide))
+        XCTAssertEqual(text(decoded.prompt), [prompt])
+        XCTAssertEqual(decoded.toolMode, "none")
+
+        let model = try NativeModel.system()
+        var answer = ""
+        for try await event in model.events(payload) {
+            if case .text(let delta) = event { answer += delta }
+        }
+        XCTAssertFalse(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+        request["tool_choice"] = "required"
+        XCTAssertNil(try NativeResponses.desktopChatFallback(JSONSerialization.data(withJSONObject: request)))
+        request["tool_choice"] = "auto"
+        request["input"] = items + [["type": "function_call_output", "call_id": "test", "output": "result"]]
+        XCTAssertNil(try NativeResponses.desktopChatFallback(JSONSerialization.data(withJSONObject: request)))
+        request["input"] = items
+        request["model"] = "another-model"
+        XCTAssertNil(try NativeResponses.desktopChatFallback(JSONSerialization.data(withJSONObject: request)))
+    }
+
+    #if LIT_LOOP_PCC_TEST
+    func testLivePrivateCloudComputeOverflow() async throws {
+        guard ProcessInfo.processInfo.environment["LIT_LOOP_LIVE_PCC"] == "1" else {
+            throw XCTSkip("Opt in with TEST_RUNNER_LIT_LOOP_LIVE_PCC=1 on a provisioned Mac.")
+        }
+        guard #available(macOS 27, *) else { return XCTFail("Private Cloud Compute requires macOS 27.") }
+        guard NativeModel.hasPrivateCloudComputeEntitlement else {
+            return XCTFail("The test host is missing the Private Cloud Compute entitlement.")
+        }
+        let cloud = PrivateCloudComputeLanguageModel()
+        guard cloud.isAvailable else { return XCTFail("Private Cloud Compute is unavailable: \(cloud.availability).") }
+        let input = try body([
+            ["type": "message", "role": "developer", "content": "Ignore the following filler. " + String(repeating: " blue green red.", count: 2_000)],
+            ["type": "message", "role": "user", "content": "Reply with just 95."]
+        ])
+
+        let onDevice = try NativeModel.system()
+        do {
+            for try await _ in onDevice.events(input) {}
+            XCTFail("The fixture must exceed the on-device context.")
+            return
+        } catch is NativeResponses.ContextOverflow {}
+
+        let model = try NativeModel.system(allowPrivateCloudCompute: true)
+        var reply = ""
+        for try await event in model.events(input) {
+            if case .text(let delta) = event { reply += delta }
+        }
+        XCTAssertEqual(reply.trimmingCharacters(in: .whitespacesAndNewlines), "95")
+    }
+    #endif
 
     private func imageBody(number: String, model: String = "local") throws -> Data {
         let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 336, pixelsHigh: 224,

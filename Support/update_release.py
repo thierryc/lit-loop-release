@@ -43,8 +43,8 @@ def validate_product(app, tools, public):
                                  capture_output=True, text=True).stderr.splitlines()
         if "TeamIdentifier=N9U29A4T8J" not in details:
             raise ValueError(f"Release code must use the Lit Loop signing team: {code.name}")
-    if any((app / "Contents/PlugIns").glob("*.xctest")):
-        raise ValueError("Use the release build without test plug-ins.")
+    if any(item.suffix in {".xctest", ".dSYM"} for item in app.rglob("*")):
+        raise ValueError("Use a release app without test bundles or debug symbol bundles.")
     if public:
         run("xcrun", "stapler", "validate", app)
         run("spctl", "--assess", "--type", "execute", app)

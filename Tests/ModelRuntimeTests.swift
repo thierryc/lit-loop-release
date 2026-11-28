@@ -124,7 +124,8 @@ final class ModelRuntimeTests: XCTestCase {
         state.addModels([URL(filePath: folder, directoryHint: .isDirectory)])
         state.savePort(Int.random(in: 30000...49000))
         state.setNetworkMode(.lan)
-        state.start()
+        let whisper = try XCTUnwrap(state.mlxModels.first)
+        await state.startInstalledModel(whisper)
         while state.phase == .starting { try await Task.sleep(for: .milliseconds(30)) }
         XCTAssertEqual(state.phase, .running, state.notice ?? "")
         XCTAssertFalse(state.linked)

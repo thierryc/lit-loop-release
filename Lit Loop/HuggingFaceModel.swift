@@ -64,6 +64,10 @@ struct HuggingFaceModelLink {
             throw LoopError("Choose a model repository tagged MLX on Hugging Face.")
         }
 
+        if let revision, isDigest(revision, length: 40), revision.caseInsensitiveCompare(meta.sha) != .orderedSame {
+            throw LoopError("Hugging Face returned a different revision from the one in the link.")
+        }
+
         var files = [CatalogModel.File]()
         var names = Set<String>()
         var total: Int64 = 0

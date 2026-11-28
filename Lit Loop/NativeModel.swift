@@ -1,6 +1,9 @@
 import Foundation
 import FoundationModels
 import Speech
+#if LIT_LOOP_PCC_TEST
+import Security
+#endif
 #if arch(arm64)
 import MLXFoundationModels
 import MLXHuggingFace
@@ -18,18 +21,75 @@ struct NativeModel {
     let respond: (String) async throws -> String
     let events: @MainActor @Sendable (Data) -> AsyncThrowingStream<NativeEvent, Error>
     let release: () async -> Void
+    nonisolated static let onDeviceAlias = "lit-loop-apple"
+    nonisolated static let privateCloudComputeAlias = "lit-loop-apple-pcc"
+
+    nonisolated static var hasPrivateCloudComputeEntitlement: Bool {
+        #if LIT_LOOP_PCC_TEST
+        guard let task = SecTaskCreateFromSelf(nil),
+              let value = SecTaskCopyValueForEntitlement(task, "com.apple.developer.private-cloud-compute" as CFString, nil),
+              CFGetTypeID(value) == CFBooleanGetTypeID() else { return false }
+        return (value as? Bool) == true
+        #else
+        return false
+        #endif
+    }
+
+    static var privateCloudComputeAvailable: Bool {
+        #if LIT_LOOP_PCC_TEST
+        guard #available(macOS 27, *), hasPrivateCloudComputeEntitlement else { return false }
+        return PrivateCloudComputeLanguageModel().isAvailable
+        #else
+        return false
+        #endif
+    }
+
+    // Apple documents a 32K context for this model. The service enforces the actual limit.
+    nonisolated static let privateCloudComputeContext = 32_768
+
     @available(macOS 26, *)
-    static func system() throws -> Self {
+    static func system(allowPrivateCloudCompute: Bool = false) throws -> Self {
         if let reason = systemUnavailable { throw LoopError(reason) }
-        let session = LanguageModelSession()
+        let local = SystemLanguageModel.default
+        let session = LanguageModelSession(model: local)
+        #if LIT_LOOP_PCC_TEST
+        var overflowSession: NativeResponses.SessionFactory?
+        var respond: (String) async throws -> String = { try await session.respond(to: $0).content }
+        if allowPrivateCloudCompute {
+            guard #available(macOS 27, *), hasPrivateCloudComputeEntitlement else {
+                throw LoopError("Private Cloud Compute requires an eligible, Apple-entitled build of Lit Loop.")
+            }
+            let cloud = PrivateCloudComputeLanguageModel()
+            overflowSession = { tools, transcript in
+                guard cloud.isAvailable else { throw LoopError("Private Cloud Compute is currently unavailable.") }
+                return LanguageModelSession(model: cloud, tools: tools, transcript: transcript)
+            }
+            respond = { prompt in
+                if try await local.tokenCount(for: prompt) < local.contextSize {
+                    return try await session.respond(to: prompt).content
+                }
+                guard cloud.isAvailable else { throw LoopError("Private Cloud Compute is currently unavailable.") }
+                return try await LanguageModelSession(model: cloud).respond(to: prompt).content
+            }
+        }
+        let cloudFallback = overflowSession
+        #else
+        guard !allowPrivateCloudCompute else {
+            throw LoopError("Private Cloud Compute requires an eligible, Apple-entitled build of Lit Loop.")
+        }
+        let respond: (String) async throws -> String = { try await session.respond(to: $0).content }
+        let cloudFallback: NativeResponses.SessionFactory? = nil
+        #endif
         let vision = systemSupportsImages
         let speech = systemSupportsSpeech
         var transcribe: (@MainActor @Sendable (URL, String?) async throws -> String)?
         if speech {
             transcribe = { file, language in try await AppleSpeech.transcribe(file, language: language) }
         }
-        return Self(supportsImages: vision, transcribe: transcribe, context: SystemLanguageModel.default.contextSize, respond: { try await session.respond(to: $0).content }, events: { data in
-            NativeResponses.events(data, supportsImages: vision, supportsAudio: speech, systemBudget: .default) { LanguageModelSession(tools: $0, transcript: $1) }
+        let context = allowPrivateCloudCompute ? privateCloudComputeContext : local.contextSize
+        return Self(supportsImages: vision, transcribe: transcribe, context: context, respond: respond, events: { data in
+            NativeResponses.events(data, supportsImages: vision, supportsAudio: speech, systemBudget: local,
+                                   overflowSession: cloudFallback) { LanguageModelSession(model: local, tools: $0, transcript: $1) }
         }, release: {})
     }
 

@@ -10,21 +10,23 @@ struct CodexIntegration: Sendable {
     private let support: URL
     private let codexHome: URL?
     private let ollamaHome: URL
+    private let backgroundPicker: BackgroundPicker?
     private var receipt: URL { support.appending(path: "codex-restore.json") }
     static let catalogFilename = "codex-models.json"
     static func catalogURL(for endpoint: URL) -> URL {
         endpoint.deletingLastPathComponent().appending(path: catalogFilename)
     }
 
-    init(support: URL = LoopPaths.support, codexHome: URL? = nil, ollamaHome: URL? = nil) {
+    init(support: URL = LoopPaths.support, codexHome: URL? = nil, ollamaHome: URL? = nil,
+         backgroundPickerService: BackgroundPicker.Service? = nil) {
         self.support = support
         self.codexHome = codexHome
         self.ollamaHome = ollamaHome ?? (codexHome ?? FileManager.default.homeDirectoryForCurrentUser).appending(path: ".ollama")
+        self.backgroundPicker = backgroundPickerService.map { .init(support: support, service: $0) }
     }
 
     var hasSettings: Bool { FileManager.default.fileExists(atPath: receipt.path) }
 
-    var recordedLibrary: Bool { (try? readReceipt().version) == 2 }
     var recordedAlias: String? { try? readReceipt().alias }
 
     func enable(executable: URL, alias: String, endpoint: URL, apiKey: String, expectedIDs: Set<String>? = nil) throws {
@@ -69,6 +71,13 @@ struct CodexIntegration: Sendable {
         (try? readReceipt().applied["openai_base_url"] as? String) != nil
     }
 
+    var usesBackgroundPicker: Bool { (try? readReceipt().background) == true }
+    var backgroundHasOtherModelServer: Bool { backgroundPicker?.hasOtherModelServer == true }
+
+    func stopBackgroundPicker() async throws {
+        try await backgroundPicker?.stop()
+    }
+
     private var sharedCatalog: URL { support.appending(path: "shared-picker-models.json") }
 
     struct OllamaConfiguration {
@@ -98,6 +107,37 @@ struct CodexIntegration: Sendable {
         return url.absoluteString.hasSuffix("/") ? URL(string: String(url.absoluteString.dropLast())) : url
     }
 
+    private static func configuredOllamaServer() -> URL? {
+        let host = ProcessInfo.processInfo.environment["OLLAMA_HOST"] ?? "http://127.0.0.1:11434"
+        let base = host.contains("://") ? host : "http://" + host
+        guard let server = URL(string: base),
+              ollamaEndpoint(server.appending(path: "api/codex/v1").absoluteString) != nil else { return nil }
+        return server
+    }
+
+    func ollamaContextReport(endpoint: URL?, sharedModels: Set<String>?, externalCatalog: URL?) async -> OllamaContextReport {
+        let catalogURL = sharedModels != nil ? sharedCatalog : externalCatalog
+        let saved = Set(savedOllamaModels ?? [])
+        let rows = catalogURL.flatMap { try? Self.catalog(at: $0) } ?? []
+        let picker = rows.compactMap { row -> OllamaContextReport.PickerModel? in
+            guard let name = row["slug"] as? String else { return nil }
+            let belongsToOllama = sharedModels?.contains(name) ?? (saved.contains(name) || row["description"] as? String == "Ollama model")
+            guard belongsToOllama else { return nil }
+            return .init(name: name, context: row["context_window"] as? Int)
+        }
+        let server: URL?
+        if let endpoint {
+            // Both picker endpoints were validated as local when the route was configured.
+            let suffix = endpoint.path.hasSuffix("/api/codex/v1") ? "/api/codex/v1" : "/v1"
+            var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)
+            components?.path = String(endpoint.path.dropLast(suffix.count))
+            server = components?.url
+        } else {
+            server = Self.configuredOllamaServer()
+        }
+        return await OllamaContextReport.fetch(server: server, picker: picker)
+    }
+
     private func ollamaConfiguration(_ config: CodexRPC.UserConfig) throws -> OllamaConfiguration? {
         guard let url = Self.ollamaEndpoint(try upstreamValue("openai_base_url", config: config)),
               let path = try upstreamValue("model_catalog_json", config: config) as? String,
@@ -110,6 +150,7 @@ struct CodexIntegration: Sendable {
         let connected: Bool
         let hasConfiguration: Bool
         let pickerCatalog: URL?
+        let endpoint: URL?
     }
 
     private var savedOllamaModels: [String]? {
@@ -133,8 +174,9 @@ struct CodexIntegration: Sendable {
         let current = (provider == nil || provider == "openai")
             && Self.ollamaEndpoint(config.value(at: "openai_base_url")) != nil
             && isManagedCatalog
-        let upstream = try ollamaConfiguration(config)?.catalog
-        return OllamaStatus(connected: current, hasConfiguration: current || upstream != nil || savedOllamaModels != nil, pickerCatalog: upstream)
+        let upstream = try ollamaConfiguration(config)
+        return OllamaStatus(connected: current, hasConfiguration: current || upstream != nil || savedOllamaModels != nil,
+                            pickerCatalog: upstream?.catalog, endpoint: upstream?.endpoint)
     }
 
     func watchedFiles(executable: URL, ollamaCatalog: URL?) -> [URL] {
@@ -152,17 +194,43 @@ struct CodexIntegration: Sendable {
         guard let record = try? readReceipt() else { return false }
         let provider = record.applied[Self.providerPath] as? [String: Any]
         guard let base = (record.applied["openai_base_url"] ?? provider?["base_url"]) as? String,
-              let endpoint = URL(string: base), endpoint.host == "127.0.0.1", let port = endpoint.port else { return false }
+              let endpoint = URL(string: base), endpoint.host == "127.0.0.1",
+              let port = endpoint.port, (1...65535).contains(port) else { return false }
         return (try? LoopbackPort.check(port)) == nil
     }
 
-    func ownsPickerSettings(executable: URL) throws -> Bool {
-        let rpc = try CodexRPC(executable: executable, home: codexHome)
-        defer { rpc.close() }
-        let config = try rpc.userConfig(), record = try readReceipt(for: config)
-        return ["openai_base_url", "model_catalog_json"].allSatisfy { key in
-            guard let installed = record.applied[key] as? String else { return false }
-            return config.effectiveValue(at: key) as? String == installed
+    func hasActiveRecordedConnection() async -> Bool {
+        guard recordedListenerIsRunning else { return false }
+        // Older provider receipts only identify a port. Leave those to the running copy.
+        guard let base = (try? readReceipt())?.applied["openai_base_url"] as? String,
+              let endpoint = URL(string: base), let port = endpoint.port else { return true }
+        let components = endpoint.pathComponents
+        guard components.count == 3, components[2] == "v1",
+              let token = UUID(uuidString: components[1]),
+              base == "http://127.0.0.1:\(port)/\(token.uuidString.lowercased())/v1" else { return true }
+        return await Self.isPickerEndpointActive(endpoint)
+    }
+
+    static func isPickerEndpointActive(_ endpoint: URL) async -> Bool {
+        // The shared listener returns 426 for GET /responses on its private path without forwarding.
+        // An unrelated process may have reused the old port after Lit Loop exited.
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForResource = 2
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let request = URLRequest(url: endpoint.appending(path: "responses"), timeoutInterval: 2)
+        do {
+            let (_, response) = try await session.data(for: request, delegate: LoopbackProbe())
+            return (response as? HTTPURLResponse)?.statusCode == 426
+        } catch {
+            return false
+        }
+    }
+
+    private final class LoopbackProbe: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
         }
     }
 
@@ -196,7 +264,7 @@ struct CodexIntegration: Sendable {
         let localIDs: [String]
     }
 
-    private func picker(rpc: CodexRPC, config: CodexRPC.UserConfig, models: [LocalModelDescriptor], includeOllama: Bool, llama: LlamaServerCatalog?) throws -> Picker {
+    private func picker(rpc: CodexRPC, config: CodexRPC.UserConfig, models: [LocalModelDescriptor], includeOllama: Bool, llama: LlamaServerCatalog?) async throws -> Picker {
         let detected = try ollamaConfiguration(config)
         let originalCatalog = try upstreamValue("model_catalog_json", config: config)
         let originalBase = try upstreamValue("openai_base_url", config: config)
@@ -221,7 +289,13 @@ struct CodexIntegration: Sendable {
         let first = cloud.remove(at: defaultIndex)
         cloud.insert(first, at: 0)
         let openAIIDs = ids
-        var entries = cloud + models.map(\.catalogEntry)
+        var entries = cloud + models.map { model in
+            var row = model.catalogEntry
+            let appleModel = model.alias == NativeModel.onDeviceAlias || model.alias == NativeModel.privateCloudComputeAlias
+            let owner = appleModel ? "macOS" : "Lit Loop"
+            row["display_name"] = model.name + " · " + owner
+            return row
+        }
         var ollamaIDs = Set<String>()
         var ollamaURL = detected?.endpoint
         if includeOllama, let detected {
@@ -239,23 +313,29 @@ struct CodexIntegration: Sendable {
                 if localSet.contains(id) { throw LoopError("The local model ID already exists in the Ollama catalog.") }
                 guard !openAIIDs.contains(id), routed?.contains(id) ?? (row["description"] as? String == "Ollama model"),
                       ollamaIDs.insert(id).inserted else { continue }
-                entries.append(row)
+                var labeled = row
+                labeled["display_name"] = (row["display_name"] as? String ?? id) + " · Ollama"
+                entries.append(labeled)
             }
         }
         if includeOllama, detected == nil, let models = savedOllamaModels, !models.isEmpty {
             // Ollama removes its launch catalog on disconnect. Its saved ChatGPT
             // selection can still run through its local Responses API.
-            let host = ProcessInfo.processInfo.environment["OLLAMA_HOST"] ?? "http://127.0.0.1:11434"
-            let base = host.contains("://") ? host : "http://" + host
-            guard let server = URL(string: base),
-                  Self.ollamaEndpoint(server.appending(path: "api/codex/v1").absoluteString) != nil else {
+            guard let server = Self.configuredOllamaServer() else {
                 throw LoopError("Configure a local Ollama host to include its models.")
             }
             ollamaURL = server.appending(path: "v1")
+            let metadata = await OllamaContextReport.fetch(server: server, picker: models.map {
+                .init(name: $0, context: nil)
+            }, includeRunningOnlyModels: false)
             for id in models where !id.isEmpty && !openAIIDs.contains(id) && ollamaIDs.insert(id).inserted {
                 guard !localSet.contains(id) else { throw LoopError("The local model ID already exists in Ollama.") }
-                var row = (Self.modelCatalog(alias: id, name: id, context: 4096)["models"] as! [[String: Any]])[0]
-                row["display_name"] = id
+                let info = metadata.rows.first { $0.name == id }
+                var row = Self.modelEntry(alias: id, name: id, context: info?.codexContext ?? 4096,
+                                          supportsImages: false, supportsAudio: false)
+                // Ollama's launcher advertises Codex tool search on tool-capable models.
+                row["supports_search_tool"] = info?.supportsTools == true
+                row["display_name"] = id + " · Ollama"
                 row["description"] = "Ollama model"
                 entries.append(row)
             }
@@ -264,7 +344,7 @@ struct CodexIntegration: Sendable {
         for model in llama?.models ?? [] {
             guard !reserved.contains(model.alias) else { throw LoopError("A llama.cpp model ID conflicts with another Codex model.") }
             var row = model.catalogEntry
-            row["display_name"] = model.name + " · llama.cpp"
+            row["display_name"] = model.name + " · Llama App"
             entries.append(row)
         }
         for index in entries.indices { entries[index]["priority"] = index }
@@ -294,7 +374,7 @@ struct CodexIntegration: Sendable {
     }
 
     func connect(executable: URL, models: [LocalModelDescriptor], endpoint: URL,
-                 apiKey: String, includeOllama: Bool = false, llama: LlamaServerCatalog? = nil) async throws -> SharedPickerRouter.Listener? {
+                 apiKey: String, includeOllama: Bool = false, llama: LlamaServerCatalog? = nil) async throws -> CodexPickerConnection? {
         guard !hasSettings else { throw LoopError("Turn off the existing Codex connection first.") }
         let rpc = try CodexRPC(executable: executable, home: codexHome)
         defer { rpc.close() }
@@ -305,27 +385,64 @@ struct CodexIntegration: Sendable {
             try enable(executable: executable, alias: alias, endpoint: endpoint, apiKey: apiKey, expectedIDs: Set(models.map(\.alias)))
             return nil
         }
-        let picker = try picker(rpc: rpc, config: config, models: models, includeOllama: includeOllama, llama: llama)
+        let picker = try await picker(rpc: rpc, config: config, models: models, includeOllama: includeOllama, llama: llama)
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try picker.data.write(to: sharedCatalog, options: .atomic)
-        let listener = try await SharedPickerRouter(runtime: endpoint, runtimeKey: apiKey, routes: picker.routes).start()
+        let listener: CodexPickerConnection
+        if let backgroundPicker {
+            listener = try await backgroundPicker.start(routes: picker.routes, runtime: .init(endpoint: endpoint, key: apiKey))
+        } else {
+            listener = CodexPickerConnection(try await SharedPickerRouter(runtime: endpoint, runtimeKey: apiKey, routes: picker.routes).start())
+        }
         let applied: [String: Any] = ["model_catalog_json": sharedCatalog.path, "openai_base_url": listener.endpoint.absoluteString]
         let original = Dictionary(uniqueKeysWithValues: applied.keys.map { ($0, config.value(at: $0)) })
         let upstream = Dictionary(uniqueKeysWithValues: applied.keys.map { ($0, config.effectiveValue(at: $0)) })
         do {
-            try Self.writeJSON(["version": 2, "alias": alias, "configPath": Self.configPath(config), "original": original, "applied": applied, "upstream": upstream], to: receipt)
+            try Self.writeJSON(["version": 2, "alias": alias, "configPath": Self.configPath(config),
+                                "original": original, "applied": applied, "upstream": upstream,
+                                "background": listener.background != nil], to: receipt)
             try rpc.write(applied, using: config)
             try verify(picker, executable: executable, endpoint: listener.endpoint)
             return listener
         } catch {
-            await listener.stop()
-            if hasSettings { try disable(executable: executable) }
+            if hasSettings {
+                do { try disable(executable: executable) }
+                catch {
+                    try? listener.background?.pause(at: listener.endpoint)
+                    throw error
+                }
+            }
+            try? await listener.stop()
             throw error
         }
     }
 
+    func resumeBackgroundPicker(executable: URL, models: [LocalModelDescriptor], runtime: SharedPickerRouter.Runtime,
+                                includeOllama: Bool, llama: LlamaServerCatalog?) async throws -> CodexPickerConnection {
+        guard let backgroundPicker else { throw LoopError("The background Codex picker is unavailable.") }
+        let rpc = try CodexRPC(executable: executable, home: codexHome)
+        defer { rpc.close() }
+        let config = try rpc.userConfig()
+        let journal = try readReceipt(for: config)
+        guard journal.background, let base = journal.applied["openai_base_url"] as? String,
+              let endpoint = URL(string: base) else { throw LoopError("The background Codex connection is missing.") }
+        guard config.effectiveValue(at: "model_catalog_json") as? String == sharedCatalog.path,
+              config.effectiveValue(at: "openai_base_url") as? String == endpoint.absoluteString else {
+            throw LoopError("Codex routing changed outside Lit Loop.")
+        }
+        let listener = try await backgroundPicker.resume(at: endpoint)
+        try backgroundPicker.attach(runtime, at: endpoint)
+        do {
+            _ = try await refreshPicker(executable: executable, models: models, includeOllama: includeOllama, llama: llama, listener: listener)
+        } catch {
+            try? backgroundPicker.pause(at: endpoint)
+            throw error
+        }
+        return listener
+    }
+
     func refreshPicker(executable: URL, models: [LocalModelDescriptor], includeOllama: Bool,
-                       llama: LlamaServerCatalog? = nil, listener: SharedPickerRouter.Listener, requireOllamaModels: Bool = false) async throws -> Bool {
+                       llama: LlamaServerCatalog? = nil, listener: CodexPickerConnection, requireOllamaModels: Bool = false) async throws -> Bool {
         let rpc = try CodexRPC(executable: executable, home: codexHome)
         defer { rpc.close() }
         let config = try rpc.userConfig()
@@ -333,22 +450,24 @@ struct CodexIntegration: Sendable {
               config.effectiveValue(at: "openai_base_url") as? String == listener.endpoint.absoluteString else {
             throw LoopError("Codex routing changed outside Lit Loop.")
         }
-        let picker = try picker(rpc: rpc, config: config, models: models, includeOllama: includeOllama, llama: llama)
+        let picker = try await picker(rpc: rpc, config: config, models: models, includeOllama: includeOllama, llama: llama)
         if requireOllamaModels && picker.routes.ollamaModels.isEmpty {
             throw LoopError("Choose models in Ollama’s ChatGPT settings first.")
         }
         let previous = try Data(contentsOf: sharedCatalog)
         let oldRoutes = await listener.routing.routes
         let changed = previous != picker.data || oldRoutes != picker.routes
-        if changed {
-            try picker.data.write(to: sharedCatalog, options: .atomic)
-            await listener.routing.replace(with: picker.routes)
+        do {
+            if changed {
+                try picker.data.write(to: sharedCatalog, options: .atomic)
+                try await listener.replaceRoutes(picker.routes)
+            }
+            try verify(picker, executable: executable, endpoint: listener.endpoint)
         }
-        do { try verify(picker, executable: executable, endpoint: listener.endpoint) }
         catch {
             if changed {
                 try previous.write(to: sharedCatalog, options: .atomic)
-                await listener.routing.replace(with: oldRoutes)
+                try await listener.replaceRoutes(oldRoutes)
             }
             throw error
         }
@@ -404,33 +523,45 @@ struct CodexIntegration: Sendable {
         }
     }
 
-    func disable(executable: URL) throws {
-        guard hasSettings else { return }
+    func disable(executable: URL, requireReceipt: Bool = false) throws {
+        guard hasSettings else {
+            if requireReceipt { throw LoopError("The Codex recovery record is missing. Open Connection Help to restore your settings.") }
+            return
+        }
         let rpc = try CodexRPC(executable: executable, home: codexHome)
         defer { rpc.close() }
-        let config = try rpc.userConfig()
-        let journal = try readReceipt(for: config)
-        var restore: [String: Any] = [:]
-        for (key, installed) in journal.applied {
-            if (installed as? NSObject)?.isEqual(config.value(at: key)) == true {
-                restore[key] = journal.original[key] ?? NSNull()
+        for attempt in 0..<3 {
+            let config = try rpc.userConfig()
+            let journal = try readReceipt(for: config)
+            var restore: [String: Any] = [:]
+            for (key, installed) in journal.applied {
+                if (installed as? NSObject)?.isEqual(config.value(at: key)) == true {
+                    restore[key] = journal.original[key] ?? NSNull()
+                }
             }
-        }
-        // The user may have selected this provider in ChatGPT after enabling it.
-        if journal.applied[Self.providerPath] != nil, journal.applied["model_provider"] == nil, config.value(at: "model_provider") as? String == Self.provider {
-            restore["model_provider"] = journal.original["model_provider"] ?? NSNull()
-            if let alias = journal.alias, config.value(at: "model") as? String == alias {
-                restore["model"] = journal.original["model"] ?? NSNull()
+            // The user may have selected this provider in ChatGPT after enabling it.
+            if journal.applied[Self.providerPath] != nil, journal.applied["model_provider"] == nil,
+               config.value(at: "model_provider") as? String == Self.provider {
+                restore["model_provider"] = journal.original["model_provider"] ?? NSNull()
+                if let alias = journal.alias, config.value(at: "model") as? String == alias {
+                    restore["model"] = journal.original["model"] ?? NSNull()
+                }
             }
-        }
-        if !restore.isEmpty {
-            try rpc.write(restore, using: config)
-            let verified = try rpc.userConfig()
-            guard restore.allSatisfy({ ($0.value as? NSObject)?.isEqual(verified.value(at: $0.key)) == true }) else {
-                throw LoopError("Codex did not confirm the restored settings. The recovery record was retained.")
+            if !restore.isEmpty {
+                do {
+                    try rpc.write(restore, using: config)
+                } catch is CodexRPC.ConfigVersionConflict where attempt < 2 {
+                    // Recompute ownership from the latest user layer before retrying.
+                    continue
+                }
+                let verified = try rpc.userConfig()
+                guard restore.allSatisfy({ ($0.value as? NSObject)?.isEqual(verified.value(at: $0.key)) == true }) else {
+                    throw LoopError("Codex did not confirm the restored settings. The recovery record was retained.")
+                }
             }
+            try FileManager.default.removeItem(at: receipt)
+            return
         }
-        try FileManager.default.removeItem(at: receipt)
     }
 
     // Exercise the installed Codex client using only per-invocation settings.
@@ -496,7 +627,7 @@ struct CodexIntegration: Sendable {
         URL(fileURLWithPath: config.path).resolvingSymlinksInPath().standardizedFileURL.path
     }
 
-    private func readReceipt(for config: CodexRPC.UserConfig? = nil) throws -> (original: [String: Any], applied: [String: Any], alias: String?, version: Int, upstream: [String: Any]) {
+    private func readReceipt(for config: CodexRPC.UserConfig? = nil) throws -> (original: [String: Any], applied: [String: Any], alias: String?, version: Int, upstream: [String: Any], background: Bool) {
         let data = try Data(contentsOf: receipt)
         guard let journal = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let original = journal["original"] as? [String: Any],
@@ -508,7 +639,8 @@ struct CodexIntegration: Sendable {
         }
         let version = journal["version"] as? Int ?? 0
         guard (0...2).contains(version) else { throw LoopError("Update Lit Loop to read this recovery record.") }
-        return (original, applied, journal["alias"] as? String ?? applied["model"] as? String, version, journal["upstream"] as? [String: Any] ?? [:])
+        return (original, applied, journal["alias"] as? String ?? applied["model"] as? String,
+                version, journal["upstream"] as? [String: Any] ?? [:], journal["background"] as? Bool == true)
     }
 
     static func modelCatalog(alias: String, name: String, context: Int, supportsImages: Bool = false, supportsAudio: Bool = false) -> [String: Any] {
@@ -519,7 +651,9 @@ struct CodexIntegration: Sendable {
         [
             "slug": alias,
             "display_name": name + " · Local",
-            "description": "Runs locally on this Mac.",
+            "description": alias == NativeModel.privateCloudComputeAlias
+                ? "Runs on this Mac when the request fits. Larger requests can be sent to Apple Private Cloud Compute."
+                : "Runs locally on this Mac.",
             "default_reasoning_level": "none",
             "supported_reasoning_levels": [["effort": "none", "description": "Standard generation"]],
             "shell_type": "shell_command",
@@ -552,6 +686,10 @@ struct CodexIntegration: Sendable {
 
 // Codex edits TOML through its own parser and uses the layer version to detect competing writes.
 final class CodexRPC {
+    fileprivate struct ConfigVersionConflict: LocalizedError {
+        let errorDescription: String?
+    }
+
     struct UserConfig {
         let values: [String: Any]
         let effective: [String: Any]
@@ -676,7 +814,11 @@ final class CodexRPC {
             guard let message = try JSONSerialization.jsonObject(with: line) as? [String: Any],
                   message["id"] as? Int == nextID else { continue }
             if let error = message["error"] as? [String: Any] {
-                throw LoopError(error["message"] as? String ?? "Codex rejected the settings update.")
+                let description = error["message"] as? String ?? "Codex rejected the settings update."
+                if let data = error["data"] as? [String: Any], data["config_write_error_code"] as? String == "configVersionConflict" {
+                    throw ConfigVersionConflict(errorDescription: description)
+                }
+                throw LoopError(description)
             }
             guard let result = message["result"] as? [String: Any] else {
                 throw LoopError("Codex returned an invalid settings response.")

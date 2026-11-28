@@ -15,11 +15,11 @@ App | swift-atomics | 0442cb5a3f98ab802acb777929fdb446bda11a34 | https://github.
 App | swift-certificates | 84f03fafeca28c19f5fc4b528df3d22ce8896bd7 | https://github.com/apple/swift-certificates.git
 App | swift-collections | 88754449ab766a739610b660e117762115fabc9c | https://github.com/apple/swift-collections.git
 App | swift-configuration | 0b0c23215764302f7db752b079c024fbaff12e62 | https://github.com/apple/swift-configuration.git
-App | swift-crypto | da9d28d69ebe3894b18376c8f2395c2f37b8448f | https://github.com/apple/swift-crypto.git
+App | swift-crypto | b0b1963823fe828065ef49c09c8c9489f43cf7be | https://github.com/apple/swift-crypto.git
 App | swift-distributed-tracing | 9f982a7ec8dd815bf57024e39de592813ca14399 | https://github.com/apple/swift-distributed-tracing.git
 App | swift-http-structured-headers | 933538faa42c432d385f02e07df0ace7c5ecfc47 | https://github.com/apple/swift-http-structured-headers.git
 App | swift-http-types | bff4b6903cdc99dda49649dd52f46c11cfd3ed50 | https://github.com/apple/swift-http-types.git
-App | swift-huggingface | 84ced3d4fa31b1bc8c74f420d346f690cb6b0f35 | https://github.com/huggingface/swift-huggingface.git
+App | swift-huggingface | 84ced3d4fa31b1bc8c74f420d346f690cb6b0f35 | https://github.com/huggingface/swift-huggingface (local manifest override)
 App | swift-jinja | 1e4d0dc69f7ec1277131fb3853808229c5991825 | https://github.com/huggingface/swift-jinja.git
 App | swift-log | c7413d967b97aae67c46452bf7645bdb7b200e8e | https://github.com/apple/swift-log.git
 App | swift-metrics | 5da0b6ea2a89dcce222eec559289e298d357d0a5 | https://github.com/apple/swift-metrics.git
@@ -33,19 +33,19 @@ App | swift-service-context | 853ba3d9ce78851b9cc20108e8bd4f13f7fa546c | https:/
 App | swift-service-lifecycle | a18ee16b8039866fd919bdb4e8e906882d4ecc75 | https://github.com/swift-server/swift-service-lifecycle.git
 App | swift-syntax | 79e4b74a295b6eb74a8b585e3a39d29e70c1dbd1 | https://github.com/swiftlang/swift-syntax.git
 App | swift-system | 640e5755b5826f4437eaeedd366fd776737db62c | https://github.com/apple/swift-system
-App | swift-transformers | 48473106a93b2d8dfb114b82f0628ebbb71734e7 | https://github.com/huggingface/swift-transformers
-App | yyjson | 8b4a38dc994a110abaec8a400615567bd996105f | https://github.com/ibireme/yyjson.git
+App | swift-transformers | 402a8a1105f52038b0949d9596981fc9e32bed17 | https://github.com/huggingface/swift-transformers (local manifest override)
+App | yyjson | 6447536015f3d600f3d65323b10976103b337ca7 | https://github.com/ibireme/yyjson.git
 App | zstd | f8745da6ff1ad1e7bab384bd1f9d742439278e99 | https://github.com/facebook/zstd.git
 Speech helper | eventsource | bb4b61273b5a976bb571859c17f903ebc3439df1 | https://github.com/mattt/EventSource.git
 Speech helper | mlx-audio-swift | c7755e2504181a771941bb6f9f26ea79b3cdfce3 | https://github.com/Neywa-Labs/mlx-audio-swift.git
 Speech helper | mlx-swift | 7ede4fd6d05f63305c1c0ebf4f8c1909a637c574 | https://github.com/ml-explore/mlx-swift.git
 Speech helper | swift-asn1 | 97fd57437fc94cfa6b62f2b8f84c50f433534e17 | https://github.com/apple/swift-asn1.git
 Speech helper | swift-collections | 88754449ab766a739610b660e117762115fabc9c | https://github.com/apple/swift-collections.git
-Speech helper | swift-crypto | da9d28d69ebe3894b18376c8f2395c2f37b8448f | https://github.com/apple/swift-crypto.git
-Speech helper | swift-huggingface | 84ced3d4fa31b1bc8c74f420d346f690cb6b0f35 | https://github.com/huggingface/swift-huggingface.git
+Speech helper | swift-crypto | b0b1963823fe828065ef49c09c8c9489f43cf7be | https://github.com/apple/swift-crypto.git
+Speech helper | swift-huggingface | 84ced3d4fa31b1bc8c74f420d346f690cb6b0f35 | https://github.com/huggingface/swift-huggingface (local manifest override)
 Speech helper | swift-jinja | 3104efda56131c37dda52e9142f02cc2425c02e6 | https://github.com/huggingface/swift-jinja.git
 Speech helper | swift-numerics | 0c0290ff6b24942dadb83a929ffaaa1481df04a2 | https://github.com/apple/swift-numerics
-Speech helper | swift-transformers | 402a8a1105f52038b0949d9596981fc9e32bed17 | https://github.com/huggingface/swift-transformers.git
+Speech helper | swift-transformers | 402a8a1105f52038b0949d9596981fc9e32bed17 | https://github.com/huggingface/swift-transformers (local manifest override)
 Speech helper | yyjson | 6447536015f3d600f3d65323b10976103b337ca7 | https://github.com/ibireme/yyjson.git
 Speech helper | zstd | f8745da6ff1ad1e7bab384bd1f9d742439278e99 | https://github.com/facebook/zstd.git
 
@@ -56,7 +56,7 @@ swift-asn1 @ 917b472dbe53ba699cbb0495f9a95a084bc6364d / LICENSE.txt
 swift-asn1 @ 97fd57437fc94cfa6b62f2b8f84c50f433534e17 / LICENSE.txt
 swift-certificates @ 84f03fafeca28c19f5fc4b528df3d22ce8896bd7 / LICENSE.txt
 swift-configuration @ 0b0c23215764302f7db752b079c024fbaff12e62 / LICENSE.txt
-swift-crypto @ da9d28d69ebe3894b18376c8f2395c2f37b8448f / LICENSE.txt
+swift-crypto @ b0b1963823fe828065ef49c09c8c9489f43cf7be / LICENSE.txt
 swift-distributed-tracing @ 9f982a7ec8dd815bf57024e39de592813ca14399 / LICENSE.txt
 swift-http-structured-headers @ 933538faa42c432d385f02e07df0ace7c5ecfc47 / LICENSE.txt
 swift-http-types @ bff4b6903cdc99dda49649dd52f46c11cfd3ed50 / LICENSE.txt
@@ -1606,7 +1606,7 @@ This repository contains a modified copy of the test-examples.sh script the appl
 
 ---
 
-swift-crypto @ da9d28d69ebe3894b18376c8f2395c2f37b8448f / NOTICE.txt
+swift-crypto @ b0b1963823fe828065ef49c09c8c9489f43cf7be / NOTICE.txt
 
 The SwiftCrypto Project
                             =======================
@@ -1894,7 +1894,6 @@ Apache License
 swift-jinja @ 1e4d0dc69f7ec1277131fb3853808229c5991825 / LICENSE
 swift-jinja @ 3104efda56131c37dda52e9142f02cc2425c02e6 / LICENSE
 swift-transformers @ 402a8a1105f52038b0949d9596981fc9e32bed17 / LICENSE
-swift-transformers @ 48473106a93b2d8dfb114b82f0628ebbb71734e7 / LICENSE
 
 Apache License
                            Version 2.0, January 2004
@@ -2579,7 +2578,6 @@ This product uses swift-async-algorithms.
 ---
 
 yyjson @ 6447536015f3d600f3d65323b10976103b337ca7 / LICENSE
-yyjson @ 8b4a38dc994a110abaec8a400615567bd996105f / LICENSE
 
 MIT License
 

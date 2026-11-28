@@ -57,6 +57,24 @@ struct CatalogModel: Identifiable, Sendable {
         return .text
     }
 
+    static let recommendedPickerIDs: Set<String> = ["qwen25-05b-mlx", "qwen25-15b-mlx", "qwen25-coder-15b-mlx"]
+    var recommendedForPicker: Bool { Self.recommendedPickerIDs.contains(id) }
+
+    static func model(forDownloadURL url: URL) throws -> Self {
+        let invalid = LoopError("This link does not identify a supported Lit Loop download.")
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme == "litloop", components.host == "download",
+              components.percentEncodedPath.isEmpty, components.user == nil, components.password == nil,
+              components.port == nil, components.fragment == nil,
+              let items = components.queryItems, items.count == 2,
+              let repository = items.first(where: { $0.name == "repo" })?.value,
+              let revision = items.first(where: { $0.name == "revision" })?.value,
+              let model = all.first(where: {
+                  $0.recommendedForPicker && $0.repository == repository && $0.revision == revision
+              }) else { throw invalid }
+        return model
+    }
+
     var downloadBytes: Int64 { files.reduce(0) { $0 + $1.bytes } }
     var requiredDiskBytes: Int64 { downloadBytes + 500_000_000 }
     var size: String { ByteCountFormatter.string(fromByteCount: downloadBytes, countStyle: .file) }

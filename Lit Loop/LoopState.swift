@@ -19,6 +19,9 @@ final class LoopState {
     }
 
     enum ModelDownloadState: Equatable {
+        case downloadingToHub
+        case offerModelFolder(String, startWhenReady: Bool)
+        case checkingCache
         case downloading(Double)
         case failed(String)
     }
@@ -35,8 +38,25 @@ final class LoopState {
     }
 
     private var ollamaCatalog: URL?
+    private var directOllamaEndpoint: URL?
     private(set) var ollamaDetected = false
     private var externalOllamaEnabled = false
+    private(set) var pickerOllamaModels: [String] = []
+    private(set) var pickerLlamaModels: [String] = []
+
+    private func showCompanionRoutes(_ listener: CodexPickerConnection?) async {
+        let routes = await listener?.routing.routes
+        pickerOllamaModels = routes?.ollamaModels.sorted() ?? []
+        pickerLlamaModels = routes?.llama?.models.map(\.name) ?? []
+    }
+
+    func ollamaContextReport() async -> OllamaContextReport {
+        let routes = await pickerListener?.routing.routes
+        let endpoint = routes?.ollama ?? directOllamaEndpoint
+        let catalog = externalOllamaEnabled ? ollamaCatalog : nil
+        return await integration.ollamaContextReport(endpoint: endpoint, sharedModels: routes?.ollamaModels, externalCatalog: catalog)
+    }
+
     private var managedOllamaEnabled = false
     private static let ollamaPreference = "integrations.ollama.enabled"
     var managesCompanionModels: Bool { linked && sharedPicker && pickerListener != nil }
@@ -46,19 +66,26 @@ final class LoopState {
     private(set) var changingOllama = false
     private var restartingChatGPT = false
     private(set) var ollamaMessage: String?
-    private var inspectingPicker = false
+    private var pickerInspection: Task<Void, Never>?
     @ObservationIgnored private var catalogMonitor: Task<Void, Never>?
+    private var shutdownTask: Task<Bool, Never>?
 
     private(set) var connectionStage: String?
     private(set) var toolCheckStage: String?
     var connectionActivity: String? {
+        if shutdownTask != nil { return "Closing Lit Loop…" }
         if let toolCheckStage { return toolCheckStage }
         if let connectionStage { return connectionStage }
         return integrating ? "Disconnecting from Codex…" : nil
     }
-    var canChangeConnection: Bool {
-        connectionActivity == nil && !changingOllama && !restartingChatGPT && !inspectingPicker && downloadingID == nil && phase != .starting && phase != .stopping
+    private var connectionOperationInProgress: Bool {
+        connectionStage != nil || integrating || changingClaude || changingOllama || restartingChatGPT || pickerInspection != nil
     }
+    var canChangeConnection: Bool {
+        shutdownTask == nil && toolCheckStage == nil && !connectionOperationInProgress && downloadingID == nil && phase != .starting && phase != .stopping
+    }
+    var hasCodexConnectionToRestore: Bool { linked || integrating }
+    var keepsCodexPickerOnQuit: Bool { linked && integration.usesBackgroundPicker }
     static let systemID = UUID(uuidString: "FB8CB70C-D06D-472E-A547-4C198D7F8E90")!
     @ObservationIgnored private var bridgeTask: Task<Void, Never>?
     private var bridgeKey = ""
@@ -69,7 +96,55 @@ final class LoopState {
     private let mlxQueue = MLXRequestQueue()
     @ObservationIgnored private var libraryListener: Task<Void, Never>?
     private var libraryConnection: (endpoint: URL, key: String)?
-    private var libraryActive: Bool { libraryListener != nil }
+    private var libraryActive: Bool { libraryListener != nil || claudeListener != nil }
+    private var claudeListener: Task<Void, Never>?
+    private(set) var claudeConnection: (port: Int, key: String)?
+    private(set) var changingClaude = false
+
+    var claudeModels: [(alias: String, name: String)] {
+        var available: [(alias: String, name: String)] = systemUnavailable == nil ? [("lit-loop-apple", "Apple Intelligence")] : []
+        if NativeModel.supportsMLX {
+            available += mlxModels.filter { $0.kind.supportsChat && modelAvailability[$0.id] == true }.map { ($0.alias, $0.libraryName) }
+        }
+        return available
+    }
+
+    func connectClaude() async throws -> (port: Int, key: String) {
+        if let claudeConnection { return claudeConnection }
+        guard canChangeConnection else { throw LoopError("Wait for the current operation to finish.") }
+        changingClaude = true
+        defer { changingClaude = false }
+        syncLibrary()
+        guard !library.entries.isEmpty else { throw LoopError("Enable Apple Intelligence or install an MLX chat model first.") }
+        let key = UUID().uuidString + UUID().uuidString
+        let gateway = ClaudeGateway(library: library, key: key)
+        let (ports, ready) = AsyncThrowingStream<Int, Error>.makeStream()
+        let listener = Task {
+            do { try await gateway.run { ready.yield($0); ready.finish() } }
+            catch { ready.finish(throwing: error) }
+            ready.finish()
+        }
+        claudeListener = listener
+        do {
+            for try await port in ports {
+                claudeConnection = (port, key)
+                return (port, key)
+            }
+            throw LoopError("The Claude Code connection closed before it was ready.")
+        } catch {
+            await disconnectClaude()
+            throw error
+        }
+    }
+
+    func disconnectClaude() async {
+        let listener = claudeListener
+        claudeListener = nil
+        claudeConnection = nil
+        listener?.cancel()
+        await closeUnusedLibrary()
+        await listener?.value
+    }
     private(set) var modelAvailability: [UUID: Bool] = [:]
     var hasChatModels: Bool {
         systemUnavailable == nil || (NativeModel.supportsMLX && mlxModels.contains { $0.kind.supportsChat && modelAvailability[$0.id] == true })
@@ -115,6 +190,7 @@ final class LoopState {
     private let hardware = MacHardware()
     private let defaults: UserDefaults
     @ObservationIgnored private let integration: CodexIntegration
+    private let findCodexExecutable: @Sendable () -> URL?
     @ObservationIgnored private var processMonitor: Task<Void, Never>?
 
     @ObservationIgnored private var downloadTask: Task<Void, Never>?
@@ -123,6 +199,15 @@ final class LoopState {
     private(set) var downloadingID: String?
     private(set) var linkedDownload: CatalogModel?
     private(set) var models: [LocalModel] = []
+    let hubCacheDirectory: URL
+    private let findHubCLI: @Sendable () -> URL?
+    private static let cachePreference = "models.saveDownloadsToHub"
+    private(set) var saveDownloadsToHub: Bool
+
+    func setSaveDownloadsToHub(_ enabled: Bool) {
+        saveDownloadsToHub = enabled
+        defaults.set(enabled, forKey: Self.cachePreference)
+    }
     let defaultModelDirectory: URL
     private(set) var modelDirectory = ModelDownloads.root
     private(set) var modelDirectoryIssue: String?
@@ -137,7 +222,8 @@ final class LoopState {
         return "Models folder is unavailable"
     }
     func unavailableLabel(for model: LocalModel) -> String {
-        volumes?.isDisconnected(model.file, volumeID: model.volumeID) == true ? "Drive disconnected" : "Folder unavailable"
+        if volumes?.isDisconnected(model.file, volumeID: model.volumeID) == true { return "Drive disconnected" }
+        return model.isSharedSnapshot ? "Cache files missing · Download this model again" : "Folder unavailable"
     }
 
     private var folderSelection: ModelDirectorySelection?
@@ -158,7 +244,7 @@ final class LoopState {
     private(set) var selectedID: UUID?
     private(set) var phase: Phase = .stopped
     private(set) var integrating = false
-    @ObservationIgnored private var pickerListener: SharedPickerRouter.Listener?
+    @ObservationIgnored private var pickerListener: CodexPickerConnection?
     private(set) var sharedPicker = false
     private(set) var newChatProvider: String?
     private(set) var linked = false
@@ -184,9 +270,9 @@ final class LoopState {
 
     var selectedModel: LocalModel? { models.first { $0.id == selectedID } }
     var endpoint: URL { LocalResponsesClient.endpoint(port: port) }
-    var canEditLaunchSettings: Bool { phase == .stopped && !integrating && connectionStage == nil && !checkingTools }
+    var canEditLaunchSettings: Bool { shutdownTask == nil && phase == .stopped && !integrating && connectionStage == nil && !checkingTools }
     var canStart: Bool {
-        guard phase == .stopped else { return false }
+        guard shutdownTask == nil, phase == .stopped else { return false }
         if prefersSystem { return systemUnavailable == nil }
         if let selectedModel, selectedModel.isMLX { return NativeModel.supportsMLX && !selectedModel.kind.usesExternalRuntime && selectedModel.isAvailable }
         return false
@@ -196,7 +282,14 @@ final class LoopState {
     }
 
     init(defaults: UserDefaults = .standard, integration: CodexIntegration = .init(),
-         defaultModelDirectory: URL = ModelDownloads.root, loginItem: LoginItemSetting = .init()) {
+         defaultModelDirectory: URL = ModelDownloads.root, hubCacheDirectory: URL = HuggingFaceCache.hubDirectory(),
+         findHubCLI: @escaping @Sendable () -> URL? = { HuggingFaceCache.executable() },
+         loginItem: LoginItemSetting = .init(),
+         findCodexExecutable: @escaping @Sendable () -> URL? = { LoopState.codexExecutable() }) {
+        self.findHubCLI = findHubCLI
+        self.findCodexExecutable = findCodexExecutable
+        self.saveDownloadsToHub = defaults.bool(forKey: Self.cachePreference)
+        self.hubCacheDirectory = hubCacheDirectory
         self.loginItem = loginItem
         self.defaultModelDirectory = defaultModelDirectory
         let minutes = defaults.integer(forKey: "runtime.idleMinutes")
@@ -230,11 +323,11 @@ final class LoopState {
     }
 
     func startCatalogMonitor() {
-        guard catalogMonitor == nil else { return }
+        guard catalogMonitor == nil, shutdownTask == nil else { return }
         networkMonitor = Task { [weak self] in
             while !Task.isCancelled {
                 let ip = await InferenceNetwork.tailscaleAddress()
-                guard let self else { return }
+                guard !Task.isCancelled, let self else { return }
                 if self.tailscaleIP != ip { self.tailscaleIP = ip }
                 if self.networkMode == .lan {
                     let address = await Task.detached(priority: .utility) { InferenceNetwork.lanAddress }.value
@@ -245,6 +338,7 @@ final class LoopState {
                     await self.externalBridge?.value
                     self.externalBridge = nil
                     self.boundExternalIP = nil
+                    guard !Task.isCancelled else { return }
                     if let ip, let native = self.native {
                         do { try await self.startExternalListener(native, ip: ip) }
                         catch { self.notice = error.localizedDescription }
@@ -254,43 +348,43 @@ final class LoopState {
             }
         }
         catalogMonitor = Task { [weak self] in
-            // After an interrupted session the recorded loopback listener is gone.
-            if let self, self.linked, self.pickerListener == nil, let exe = Self.codexExecutable() {
-                if self.integration.recordedListenerIsRunning {
-                    self.linked = false
-                    self.sharedPicker = false
-                    self.notice = "The shared picker is already running in another copy of Lit Loop."
-                } else {
-                    let integration = self.integration
-                    self.connectionStage = "Recovering Codex settings…"
-                    let resumeLibrary = self.sharedPicker && (integration.recordedLibrary || integration.recordedAlias == "lit-loop-apple" || self.models.contains { $0.alias == integration.recordedAlias })
-                    let resume = (try? await Task.detached { try integration.ownsPickerSettings(executable: exe) }.value) == true
-                    await self.changeIntegration(false)
-                    self.connectionStage = nil
-                    if resumeLibrary && resume && !self.linked {
-                        let candidates = NativeModel.supportsMLX ? self.mlxModels : []
-                        let available = self.systemUnavailable == nil ? true : await Task.detached {
-                            candidates.contains { $0.kind.supportsChat && $0.isAvailable }
-                        }.value
-                        if available { await self.setCodexConnection(true) }
+            if let self, self.shutdownTask == nil, self.linked, self.libraryListener == nil {
+                if self.integration.usesBackgroundPicker {
+                    self.connectionStage = "Restoring access to local models…"
+                    await self.changeIntegration(true, resumingBackground: true)
+                    if self.pickerListener == nil, !self.integration.backgroundHasOtherModelServer,
+                       !(await self.integration.hasActiveRecordedConnection()) {
+                        let resumeFailure = self.notice
+                        await self.changeIntegration(false, refreshCompanions: false)
+                        self.notice = self.notice ?? resumeFailure
                     }
+                } else {
+                    self.connectionStage = "Recovering Codex settings…"
+                    await self.changeIntegration(false, refreshCompanions: false)
                 }
+                self.connectionStage = nil
             }
             var previous: [URL: Date]?
             var published: [LocalModelDescriptor]?
             while !Task.isCancelled {
                 if let self, self.canChangeConnection {
-                    let integration = self.integration, catalog = self.ollamaCatalog
+                    let integration = self.integration, catalog = self.ollamaCatalog, findExecutable = self.findCodexExecutable
                     let dates = await Task.detached(priority: .utility) { () -> [URL: Date]? in
-                        guard let executable = Self.codexExecutable() else { return nil }
+                        guard let executable = findExecutable() else { return nil }
                         var dates: [URL: Date] = [:]
                         for url in integration.watchedFiles(executable: executable, ollamaCatalog: catalog) {
                             dates[url] = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
                         }
                         return dates
                     }.value
-                    if self.libraryActive, (NativeModel.systemUnavailable == nil) != (self.library.entry("lit-loop-apple") != nil) {
-                        self.syncLibrary()
+                    guard !Task.isCancelled else { return }
+                    if self.libraryActive {
+                        let onDeviceAvailable = NativeModel.systemUnavailable == nil
+                        let cloudAvailable = onDeviceAvailable && NativeModel.privateCloudComputeAvailable
+                        if onDeviceAvailable != (self.library.entry(NativeModel.onDeviceAlias) != nil) ||
+                            cloudAvailable != (self.library.entry(NativeModel.privateCloudComputeAlias) != nil) {
+                            self.syncLibrary()
+                        }
                     }
                     let descriptors = self.library.descriptors
                     let previousCompanion = self.llamaCatalog
@@ -313,16 +407,24 @@ final class LoopState {
 
     private func refreshPickerConfiguration() async {
         guard canChangeConnection else { return }
+        let inspection = Task {
+            defer { pickerInspection = nil }
+            await inspectPickerConfiguration()
+        }
+        pickerInspection = inspection
+        await inspection.value
+    }
+
+    private func inspectPickerConfiguration() async {
         systemUnavailable = NativeModel.systemUnavailable
-        inspectingPicker = true
-        defer { inspectingPicker = false }
-        guard let executable = await Task.detached(operation: Self.codexExecutable).value else { return }
+        guard let executable = await Task.detached(operation: findCodexExecutable).value else { return }
         let integration = self.integration
         do {
             let status = try await Task.detached { try integration.ollamaStatus(executable: executable) }.value
             ollamaCatalog = status.pickerCatalog
             ollamaDetected = status.hasConfiguration
             externalOllamaEnabled = status.connected
+            directOllamaEndpoint = status.connected ? status.endpoint : nil
             let includeOllama = defaults.object(forKey: Self.ollamaPreference) as? Bool ?? managedOllamaEnabled
             if try await updateActivePicker(executable: executable, includeOllama: includeOllama) {
                 ollamaMessage = "Reopen Codex to load the updated model list."
@@ -340,14 +442,16 @@ final class LoopState {
     private func updateActivePicker(executable: URL, includeOllama: Bool, requireModels: Bool = false) async throws -> Bool {
         guard let listener = pickerListener else { return false }
         let integration = self.integration, models = library.descriptors, llama = llamaCatalog
-        return try await Task.detached {
+        let changed = try await Task.detached {
             try await integration.refreshPicker(executable: executable, models: models,
                                                 includeOllama: includeOllama, llama: llama, listener: listener, requireOllamaModels: requireModels)
         }.value
+        await showCompanionRoutes(listener)
+        return changed
     }
 
     private func setManagedOllama(_ enabled: Bool) async -> Bool {
-        guard managesCompanionModels, ollamaDetected, canChangeConnection, let exe = Self.codexExecutable() else { return false }
+        guard managesCompanionModels, ollamaDetected, canChangeConnection, let exe = findCodexExecutable() else { return false }
         changingOllama = true
         defer { changingOllama = false }
         do {
@@ -363,7 +467,7 @@ final class LoopState {
     }
 
     private func setManagedLlama(_ enabled: Bool) async -> Bool {
-        guard managesCompanionModels, canChangeConnection, let exe = Self.codexExecutable() else { return false }
+        guard managesCompanionModels, canChangeConnection, let exe = findCodexExecutable() else { return false }
         connectionStage = "Updating llama.cpp models…"
         let previous = llamaCatalog
         defer { connectionStage = nil }
@@ -451,7 +555,8 @@ final class LoopState {
             let availability = Dictionary(refreshed.map { ($0.id, $0.isAvailable) }, uniquingKeysWith: { _, last in last })
             let registered = Set(refreshed.filter { availability[$0.id] == true }.map { $0.file.resolvingSymlinksInPath() })
             let recovered = ModelDownloads.recovered(in: managed, owner: owner, registered: registered)
-            let known = registered.union(recovered.map { $0.file.resolvingSymlinksInPath() })
+            let shared = refreshed.filter(\.isSharedSnapshot).map { $0.file.resolvingSymlinksInPath() }
+            let known = registered.union(shared).union(recovered.map { $0.file.resolvingSymlinksInPath() })
             let discovered = root.map { ModelDiscovery.scan($0, excluding: known) } ?? []
             return (root, refreshed, recovered + discovered, availability, ModelVolumeSnapshot())
         }.value
@@ -460,8 +565,8 @@ final class LoopState {
         volumes = mountedVolumes
         var updated = models
         var available = modelAvailability
-        for record in refreshed {
-            if let index = updated.firstIndex(where: { $0.id == record.id }) {
+        for (original, record) in zip(records, refreshed) {
+            if let index = updated.firstIndex(where: { $0.id == record.id }), updated[index] == original {
                 updated[index] = record
                 available[record.id] = availability[record.id]
             }
@@ -469,6 +574,7 @@ final class LoopState {
         var keys = Set(updated.map(\.referenceKey))
         var paths = Set(updated.filter { available[$0.id] == true }.map { $0.file.resolvingSymlinksInPath() })
         for record in found where !hiddenModelReferences.contains(record.referenceKey) &&
+            !hiddenModelReferences.contains(record.file.resolvingSymlinksInPath().path) &&
             !keys.contains(record.referenceKey) && !paths.contains(record.file.resolvingSymlinksInPath()) {
             updated.append(record)
             available[record.id] = true
@@ -481,16 +587,36 @@ final class LoopState {
     }
 
     func isInstalled(_ model: CatalogModel) -> Bool {
-        models.contains { $0.catalogID == model.id }
+        models.contains { record in
+            record.catalogID == model.id && (!record.isSharedSnapshot || (modelAvailability[record.id] ?? record.isAvailable))
+        }
     }
 
     func mayInstall(_ model: CatalogModel) -> Bool {
-        modelDirectoryIssue == nil && !isInstalled(model) && (selectedModel?.catalogID != model.id || canEditLaunchSettings)
+        !isInstalled(model) && (selectedModel?.catalogID != model.id || canEditLaunchSettings)
     }
 
     func install(_ model: CatalogModel, startWhenReady: Bool = false) {
         guard recommended.contains(where: { $0.id == model.id }) else { return }
         _ = beginDownload(model, startWhenReady: startWhenReady)
+    }
+
+    func openCatalogDownload(_ url: URL) throws -> CatalogModel {
+        let model = try CatalogModel.model(forDownloadURL: url)
+        guard NativeModel.supportsMLX else {
+            throw LoopError("MLX models require Apple silicon and macOS 27 or later.")
+        }
+        guard recommended.contains(where: { $0.id == model.id }) else {
+            throw LoopError("“" + model.name + "” needs more unified memory on this Mac.")
+        }
+        if isInstalled(model) || downloadingID == model.id { return model }
+        if downloadingID != nil { throw LoopError("Finish the current download, then open the model link again.") }
+        // A repeated link should preserve an offer to use a different download folder.
+        if case .offerModelFolder = downloads[model.id] { return model }
+        guard beginDownload(model, startWhenReady: false) else {
+            throw LoopError("“" + model.name + "” is currently unavailable.")
+        }
+        return model
     }
 
     func downloadFromLink(_ link: String) async throws {
@@ -504,14 +630,29 @@ final class LoopState {
         linkedDownload = model
     }
 
-    private func beginDownload(_ model: CatalogModel, startWhenReady: Bool) -> Bool {
-        guard downloadingID == nil, mayInstall(model), let folder = resolveModelDirectory() else { return false }
-        let destination = ModelDirectory.managedRoot(in: folder, defaultRoot: defaultModelDirectory)
+    func useModelFolder(for model: CatalogModel) {
+        guard case .offerModelFolder(_, let start) = downloads[model.id] else { return }
+        _ = beginDownload(model, startWhenReady: start, useModelFolder: true)
+    }
+
+    private func beginDownload(_ model: CatalogModel, startWhenReady: Bool, useModelFolder: Bool = false) -> Bool {
+        guard shutdownTask == nil, downloadingID == nil, mayInstall(model) else { return false }
         defaults.set(libraryOwner.uuidString, forKey: "models.owner")
+        // A repaired snapshot keeps its original picker alias, including after a one-time folder fallback.
+        let replacementID = models.first { $0.catalogID == model.id && $0.isSharedSnapshot }?.id
+        let useHub = saveDownloadsToHub && !useModelFolder
+        if useHub {
+            // A user can also select their Hub cache as a discovery folder. A scan must
+            // never register a partial snapshot, even after cancellation or a relaunch.
+            let snapshot = HuggingFaceCache.snapshotDirectory(model, hub: hubCacheDirectory)
+            if hiddenModelReferences.insert(snapshot.path).inserted {
+                defaults.set(Array(hiddenModelReferences), forKey: "models.hiddenReferences")
+            }
+        }
         let attempt = UUID()
         downloadAttempt = attempt
         downloadingID = model.id
-        downloads[model.id] = .downloading(0)
+        downloads[model.id] = .checkingCache
         downloadTask = Task { [self] in
             defer {
                 downloadingID = nil
@@ -519,33 +660,67 @@ final class LoopState {
                 downloadTask = nil
             }
             do {
-                let installed = try await ModelDownloads.install(model, root: destination, owner: libraryOwner) { [weak self] fraction in
-                    Task { @MainActor [weak self] in
-                        guard let self, self.downloadAttempt == attempt,
-                              case .downloading(let previous) = self.downloads[model.id] else { return }
-                        self.downloads[model.id] = .downloading(max(previous, fraction))
+                var installed: LocalModel
+                if let cached = try await HuggingFaceCache.verifiedModel(model, hub: hubCacheDirectory,
+                                                                        modelsFolder: modelDirectoryIssue == nil ? modelDirectory : nil) {
+                    try Task.checkCancellation()
+                    installed = cached
+                } else if useHub {
+                    downloads[model.id] = .downloadingToHub
+                    let findCLI = findHubCLI
+                    let cli = await Task.detached(priority: .utility) { findCLI() }.value
+                    installed = try await HuggingFaceCache.download(model, hub: hubCacheDirectory, executable: cli)
+                    try Task.checkCancellation()
+                } else {
+                    try Task.checkCancellation()
+                    guard let folder = resolveModelDirectory() else {
+                        throw LoopError(modelDirectoryIssue ?? "The download folder is unavailable.")
+                    }
+                    let destination = ModelDirectory.managedRoot(in: folder, defaultRoot: defaultModelDirectory)
+                    downloads[model.id] = .downloading(0)
+                    installed = try await ModelDownloads.install(model, root: destination, owner: libraryOwner, id: replacementID ?? UUID()) { [weak self] fraction in
+                        Task { @MainActor [weak self] in
+                            guard let self, self.downloadAttempt == attempt,
+                                  case .downloading(let previous) = self.downloads[model.id] else { return }
+                            self.downloads[model.id] = .downloading(max(previous, fraction))
+                        }
                     }
                 }
-                // A mount notification may discover the committed folder just before install resumes.
-                if let index = models.firstIndex(where: { $0.referenceKey == installed.referenceKey }) {
-                    if selectedID == models[index].id { selectedID = installed.id }
-                    modelAvailability[models[index].id] = nil
+                if let index = models.firstIndex(where: { $0.id == replacementID || $0.referenceKey == installed.referenceKey }) {
+                    if installed.isManaged {
+                        // A volume scan can discover our new folder before the receipt is registered.
+                        if selectedID == models[index].id { selectedID = installed.id }
+                        modelAvailability[models[index].id] = nil
+                    } else {
+                        // Keep an already imported snapshot's Codex alias and selection.
+                        installed = installed.keepingLibraryID(models[index].id)
+                    }
                     models[index] = installed
                 } else { models.append(installed) }
+                unhide(installed.referenceKey)
+                unhide(installed.file.resolvingSymlinksInPath().path)
                 modelAvailability[installed.id] = true
-                if startWhenReady && !installed.kind.usesExternalRuntime && canEditLaunchSettings { selectedID = installed.id }
                 saveModels()
-                if startWhenReady && selectedID == installed.id { start() }
                 downloads[model.id] = nil
+                if startWhenReady { await startInstalledModel(installed) }
+            } catch let issue as HuggingFaceCache.Unavailable {
+                downloads[model.id] = Task.isCancelled ? nil : .offerModelFolder(issue.reason, startWhenReady: startWhenReady)
             } catch {
-                _ = resolveModelDirectory()
-                downloads[model.id] = Task.isCancelled ? nil : .failed(modelDirectoryIssue ?? error.localizedDescription)
+                var message = error.localizedDescription
+                if !useHub, resolveModelDirectory() == nil { message = modelDirectoryIssue ?? message }
+                downloads[model.id] = Task.isCancelled ? nil : .failed(message)
             }
         }
         return true
     }
 
     func cancelDownload() { downloadTask?.cancel() }
+
+    private func unhide(_ reference: String) {
+        if hiddenModelReferences.remove(reference) != nil {
+            defaults.set(Array(hiddenModelReferences), forKey: "models.hiddenReferences")
+        }
+    }
 
     func addModels(_ files: [URL]) {
         for file in files {
@@ -555,10 +730,9 @@ final class LoopState {
                 }
                 let model = try LocalModel(file: file)
                 guard model.isMLX else { throw LoopError("Choose an MLX model folder.") }
-                if hiddenModelReferences.remove(model.referenceKey) != nil {
-                    defaults.set(Array(hiddenModelReferences), forKey: "models.hiddenReferences")
-                }
+                unhide(model.referenceKey)
                 let target = model.file.resolvingSymlinksInPath()
+                unhide(target.path)
                 if let existing = models.first(where: { $0.referenceKey == model.referenceKey ||
                     ($0.isAvailable && $0.file.resolvingSymlinksInPath() == target) }) {
                     if canEditLaunchSettings && !existing.kind.usesExternalRuntime { selectedID = existing.id }
@@ -598,6 +772,7 @@ final class LoopState {
         }
         if model.isMLX && !model.isManaged {
             hiddenModelReferences.insert(model.referenceKey)
+            if model.isSharedSnapshot { hiddenModelReferences.insert(model.file.resolvingSymlinksInPath().path) }
             defaults.set(Array(hiddenModelReferences), forKey: "models.hiddenReferences")
         }
         models.removeAll { $0.id == model.id }
@@ -639,7 +814,7 @@ final class LoopState {
         guard #available(macOS 26, *), NativeModel.systemUnavailable == nil else {
             throw LoopError(NativeModel.systemUnavailable ?? "Apple Intelligence is unavailable.")
         }
-        return .init(alias: "lit-loop-apple", name: "Apple Intelligence", context: SystemLanguageModel.default.contextSize,
+        return .init(alias: NativeModel.onDeviceAlias, name: "Apple Intelligence", context: SystemLanguageModel.default.contextSize,
                      supportsImages: NativeModel.systemSupportsImages, supportsAudio: NativeModel.systemSupportsSpeech)
     }
 
@@ -651,7 +826,9 @@ final class LoopState {
                 if model.kind == .audio { return try await .speech(folder: model.file) }
                 return try await .load(folder: model.file)
             }
-            if #available(macOS 26, *) { return try .system() }
+            if #available(macOS 26, *) {
+                return try .system(allowPrivateCloudCompute: descriptor.alias == NativeModel.privateCloudComputeAlias)
+            }
             throw LoopError("Apple Intelligence requires macOS 26.")
         }
     }
@@ -659,11 +836,22 @@ final class LoopState {
     private func syncLibrary() {
         systemUnavailable = NativeModel.systemUnavailable
         let candidates: [LocalModel?] = [nil] + mlxModels.filter { $0.kind.supportsChat && $0.isAvailable }.map(Optional.some)
-        let entries = candidates.compactMap { model -> ServingLibrary.Entry? in
+        var entries = candidates.compactMap { model -> ServingLibrary.Entry? in
             guard let descriptor = try? describe(model) else { return nil }
             if let old = library.entry(descriptor.alias), old.descriptor == descriptor { return old }
             let runtime = (descriptor.alias == nativeAlias ? native : nil) ?? makeRuntime(model, descriptor: descriptor)
             return .init(descriptor: descriptor, runtime: runtime)
+        }
+        if entries.first?.descriptor.alias == NativeModel.onDeviceAlias, NativeModel.privateCloudComputeAvailable {
+            let descriptor = LocalModelDescriptor(alias: NativeModel.privateCloudComputeAlias,
+                                                  name: "Apple Intelligence (On-Device or Private Cloud Compute)",
+                                                  context: NativeModel.privateCloudComputeContext,
+                                                  supportsImages: NativeModel.systemSupportsImages,
+                                                  supportsAudio: NativeModel.systemSupportsSpeech)
+            let existing = library.entry(descriptor.alias)
+            let entry = existing.flatMap { $0.descriptor == descriptor ? $0 : nil }
+                ?? ServingLibrary.Entry(descriptor: descriptor, runtime: makeRuntime(nil, descriptor: descriptor))
+            entries.insert(entry, at: 1)
         }
         guard entries.map(\.descriptor) != library.descriptors else { return }
         let retired = library.entries.filter { old in old.runtime !== native && !entries.contains { $0.runtime === old.runtime } }
@@ -673,11 +861,12 @@ final class LoopState {
 
     private func startLibrary() async throws -> (URL, String) {
         syncLibrary()
-        guard let first = library.entries.first else { throw LoopError("No local chat models are available.") }
+        guard !library.entries.isEmpty else { throw LoopError("No local chat models are available.") }
         let key = UUID().uuidString + UUID().uuidString
         let (ports, signal) = AsyncThrowingStream<Int, Error>.makeStream()
-        let bridge = NativeBridge(alias: first.descriptor.alias, token: key, port: 0, events: first.runtime.events,
-                                  library: library, boundPort: { signal.yield($0); signal.finish() })
+        let bridge = NativeBridge(alias: nativeAlias, token: key, port: 0, events: { _ in
+            AsyncThrowingStream { $0.finish(throwing: LoopError("No local chat models are available.")) }
+        }, library: library, boundPort: { signal.yield($0); signal.finish() })
         let listener = Task {
             do { try await bridge.run() } catch { signal.finish(throwing: error) }
             signal.finish()
@@ -692,11 +881,33 @@ final class LoopState {
         libraryListener = nil
         listener?.cancel()
         libraryConnection = nil
+        await closeUnusedLibrary()
+        await listener?.value
+    }
+
+    private func closeUnusedLibrary() async {
+        guard !libraryActive else { return }
         let entries = library.entries
         library.entries = []
         if native == nil { generation?.cancel() }
         for entry in entries where entry.runtime !== native { await entry.runtime.close() }
-        await listener?.value
+    }
+
+    func startInstalledModel(_ model: LocalModel) async {
+        guard shutdownTask == nil else { return }
+        guard models.contains(where: { $0.id == model.id }), model.isAvailable else {
+            notice = ModelPythonExample.folderHelp
+            return
+        }
+        if let example = ModelPythonExample(model) {
+            do { try await example.startInTerminal() }
+            catch { notice = error.localizedDescription }
+        } else if canEditLaunchSettings {
+            select(model)
+            if selectedID == model.id { start() }
+        } else {
+            notice = "The model is installed. Stop the current server before starting another one."
+        }
     }
 
     func start() {
@@ -723,10 +934,10 @@ final class LoopState {
     }
 
     func stop() async {
-        guard !integrating, !changingOllama, !restartingChatGPT, !inspectingPicker else { return }
+        guard phase != .stopping, !integrating, !changingOllama, !restartingChatGPT, pickerInspection == nil else { return }
+        phase = .stopping
         toolCheck?.cancel()
         _ = await toolCheck?.result
-        phase = .stopping
         processMonitor?.cancel()
         await processMonitor?.value
         generation?.cancel()
@@ -746,20 +957,16 @@ final class LoopState {
         await changeIntegration(enabled)
     }
 
-    private func changeIntegration(_ enabled: Bool) async {
-        guard !integrating, enabled != linked else { return }
+    private func changeIntegration(_ enabled: Bool, refreshCompanions: Bool = true, resumingBackground: Bool = false) async {
+        guard !integrating, enabled != linked || resumingBackground else { return }
         notice = nil
-        guard let executable = Self.codexExecutable() else {
-            notice = "Install ChatGPT for Mac with Codex support, then try again."
-            return
-        }
         integrating = true
-        defer {
-            linked = integration.hasSettings
-            integrating = false
-        }
+        defer { integrating = false }
         do {
             if enabled {
+                guard let executable = findCodexExecutable() else {
+                    throw LoopError("Install ChatGPT for Mac with Codex support, then try again.")
+                }
                 connectionStage = "Connecting local models to Codex…"
                 let (endpoint, apiKey) = try await startLibrary()
                 libraryConnection = (endpoint, apiKey)
@@ -769,41 +976,91 @@ final class LoopState {
                 let preference = defaults.object(forKey: Self.ollamaPreference) as? Bool
                 pickerListener = try await Task.detached {
                     let enabled = try preference ?? integration.ollamaStatus(executable: executable).connected
+                    if resumingBackground {
+                        return try await integration.resumeBackgroundPicker(executable: executable, models: models,
+                                                                             runtime: .init(endpoint: endpoint, key: apiKey),
+                                                                             includeOllama: enabled, llama: llama)
+                    }
                     return try await integration.connect(executable: executable, models: models,
-                                                  endpoint: endpoint, apiKey: apiKey, includeOllama: enabled, llama: llama)
+                                                         endpoint: endpoint, apiKey: apiKey, includeOllama: enabled, llama: llama)
                 }.value
+                await showCompanionRoutes(pickerListener)
                 sharedPicker = pickerListener != nil
                 llamaCatalog = sharedPicker ? llama : nil
                 if let pickerListener { managedOllamaEnabled = !(await pickerListener.routing.routes).ollamaModels.isEmpty }
+                linked = integration.hasSettings
             } else {
-                let integration = self.integration
-                try await Task.detached { try integration.disable(executable: executable) }.value
-                await pickerListener?.stop()
-                pickerListener = nil
-                llamaCatalog = nil
-                await stopLibrary()
-                sharedPicker = false
-                if let status = try? await Task.detached(operation: { try integration.ollamaStatus(executable: executable) }).value {
-                    externalOllamaEnabled = status.connected
-                    ollamaDetected = status.hasConfiguration
-                    ollamaCatalog = status.pickerCatalog
-                }
+                try await disconnectCodex(refreshCompanions: refreshCompanions)
             }
         } catch {
-            if enabled { await stopLibrary() }
+            if enabled {
+                await stopLibrary()
+                linked = integration.hasSettings
+            }
             notice = error.localizedDescription
         }
     }
 
+    private func disconnectCodex(refreshCompanions: Bool) async throws {
+        let integration = self.integration
+        let executable = findCodexExecutable()
+        let ownsListener = pickerListener != nil || libraryListener != nil
+        let wasBackground = integration.usesBackgroundPicker
+        if ownsListener, !integration.hasSettings {
+            throw LoopError("The Codex recovery record is missing. Lit Loop will keep the connection running. Open Connection Help to restore your settings from a backup.")
+        }
+        if integration.hasSettings {
+            let anotherCopyIsServing: Bool
+            if ownsListener { anotherCopyIsServing = false }
+            else if wasBackground { anotherCopyIsServing = integration.backgroundHasOtherModelServer }
+            else { anotherCopyIsServing = await integration.hasActiveRecordedConnection() }
+            if anotherCopyIsServing {
+                linked = false
+                sharedPicker = false
+                notice = "The Codex connection is already running in another copy of Lit Loop."
+                return
+            }
+            guard let executable else {
+                throw LoopError("Lit Loop needs the Codex client to restore your settings. Reinstall ChatGPT for Mac or follow the connection recovery guide.")
+            }
+            do {
+                try await Task.detached { try integration.disable(executable: executable, requireReceipt: ownsListener) }.value
+            } catch {
+                throw LoopError("Couldn’t restore Codex settings. " + error.localizedDescription)
+            }
+        }
+        // Keep the connection available until the settings write has been verified.
+        do {
+            if wasBackground { try await integration.stopBackgroundPicker() }
+            else { try await pickerListener?.stop() }
+        } catch {
+            notice = "Codex settings were restored. Couldn’t remove the background router: " + error.localizedDescription
+        }
+        pickerListener = nil
+        await showCompanionRoutes(nil)
+        llamaCatalog = nil
+        await stopLibrary()
+        linked = false
+        sharedPicker = false
+        newChatProvider = nil
+        if refreshCompanions, let executable,
+           let status = try? await Task.detached(operation: { try integration.ollamaStatus(executable: executable) }).value {
+            externalOllamaEnabled = status.connected
+            directOllamaEndpoint = status.connected ? status.endpoint : nil
+            ollamaDetected = status.hasConfiguration
+            ollamaCatalog = status.pickerCatalog
+        }
+    }
+
     func refreshNewChatProvider() async {
-        guard linked, let executable = Self.codexExecutable() else { newChatProvider = nil; return }
+        guard linked, let executable = findCodexExecutable() else { newChatProvider = nil; return }
         let integration = self.integration
         let provider = try? await Task.detached { try integration.currentProvider(executable: executable) }.value
         if !Task.isCancelled && linked && connectionStage == nil { newChatProvider = provider }
     }
 
     func selectNewChatProvider(local: Bool) async {
-        guard linked, canChangeConnection, let executable = Self.codexExecutable() else { return }
+        guard linked, canChangeConnection, let executable = findCodexExecutable() else { return }
         connectionStage = "Switching provider…"
         integrating = true
         defer { integrating = false; connectionStage = nil }
@@ -825,6 +1082,7 @@ final class LoopState {
     var canDiagnoseSelection: Bool { (selectedModel?.kind.supportsChat ?? true) && diagnosticRuntime != nil }
 
     func test(_ prompt: String) async throws -> String {
+        guard shutdownTask == nil else { throw CancellationError() }
         guard let runtime = diagnosticRuntime else { throw LoopError("Start a model or connect it to Codex first.") }
         guard generation == nil else { throw LoopError("A response is already in progress.") }
         let task = Task { try await runtime.respond(prompt) }
@@ -935,23 +1193,56 @@ final class LoopState {
         try await client.checkResponses(port: port, alias: alias)
         toolCheckStage = "Checking tool calls…"
         try await client.checkToolRoundTrip(port: port, alias: alias)
-        guard let executable = Self.codexExecutable() else { throw LoopError("Install ChatGPT with Codex to finish the check.") }
+        guard let executable = findCodexExecutable() else { throw LoopError("Install ChatGPT with Codex to finish the check.") }
         toolCheckStage = "Testing a Codex chat…"
         try await CodexIntegration.verifyChat(executable: executable, alias: alias, context: runtime.context,
                                               endpoint: connection.endpoint, key: connection.key)
     }
 
     func prepareToQuit() async -> Bool {
-        guard connectionStage == nil, !integrating, !changingOllama, !restartingChatGPT, !inspectingPicker else {
-            notice = "Wait for the current operation to finish before quitting."
-            return false
+        if let shutdownTask { return await shutdownTask.value }
+        let task = Task { await finishShutdown() }
+        shutdownTask = task
+        let ready = await task.value
+        if !ready { shutdownTask = nil }
+        return ready
+    }
+
+    private func finishShutdown() async -> Bool {
+        // An in-flight connection or picker refresh can still write settings.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while connectionOperationInProgress {
+            guard ContinuousClock.now < deadline else {
+                notice = "Finish the current connection operation, then quit Lit Loop again."
+                return false
+            }
+            try? await Task.sleep(for: .milliseconds(50))
         }
+        toolCheck?.cancel()
+        _ = await toolCheck?.result
+        if keepsCodexPickerOnQuit {
+            do {
+                if let pickerListener {
+                    try pickerListener.background?.pause(at: pickerListener.endpoint)
+                }
+            } catch {
+                notice = "Couldn’t pause the Codex connection. " + error.localizedDescription
+                return false
+            }
+            await stopLibrary()
+        } else if linked {
+            await changeIntegration(false, refreshCompanions: false)
+            guard !linked else { return false }
+        }
+        catalogMonitor?.cancel()
+        networkMonitor?.cancel()
         cancelDownload()
+        await catalogMonitor?.value
+        await networkMonitor?.value
         await downloadTask?.value
-        if linked { await changeIntegration(false) }
-        guard !linked else { return false }
+        await disconnectClaude()
         await stop()
-        while phase == .stopping { try? await Task.sleep(for: .milliseconds(100)) }
+        while phase == .stopping { try? await Task.sleep(for: .milliseconds(50)) }
         return true
     }
 
@@ -1028,7 +1319,7 @@ extension LoopState {
         restartingChatGPT = true
         let accepted = confirm(action)
         restartingChatGPT = false
-        guard accepted else { return }
+        guard accepted, shutdownTask == nil else { return }
 
         switch change {
         case .ollama(let enabled):
@@ -1043,6 +1334,7 @@ extension LoopState {
             guard newChatProvider == (local ? CodexIntegration.provider : "openai") else { return }
         case .stopModel: return
         }
+        guard shutdownTask == nil else { return }
         restartingChatGPT = true
         defer { restartingChatGPT = false }
         do { try await restart() }

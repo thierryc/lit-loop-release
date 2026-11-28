@@ -27,6 +27,8 @@ Run the notice inventory against the resolved checkouts from the main target and
 python3 Support/dependency_notices.py "$APP_CHECKOUTS" .build/Audio/SourcePackages/checkouts --check
 ```
 
+The two Xcode projects share local Hugging Face package manifests that pin a patched Swift Crypto version. See [Dependency overrides](../Dependencies/README.md) for the upstream revisions and the reason for the overrides.
+
 Build a clean Release product without XCTest plug-ins. Sign with Developer ID and a secure timestamp. Submit the signed distribution archive with `xcrun notarytool submit` using the maintainer’s Keychain profile. Wait for **Accepted**, staple the ticket to the app with `xcrun stapler staple`, then package the stapled product. Use the public packaging mode for this step.
 
 ```sh
@@ -45,6 +47,29 @@ xcrun notarytool history --keychain-profile "LitLoop-notary"
 ```
 
 The first command validates the credentials and saves them locally. The second checks access without submitting software. A release operator on the same Mac needs only the profile name. [Apple’s app-specific password instructions](https://support.apple.com/en-us/102654)
+
+## Private Cloud Compute test build
+
+This configuration is reserved for future Private Cloud Compute testing. The Release configuration uses Apple Intelligence on this Mac.
+
+Request the managed entitlement for team **N9U29A4T8J** and the macOS App ID **studio.litsquare.LitLocalLoop**. After Apple grants access, install a macOS development profile for that App ID and the registered test Mac. The profile must include `com.apple.developer.private-cloud-compute` and cover the Apple Development certificate used to sign the build. The test Mac needs macOS 27 or later and Apple Intelligence. [Request access from Apple](https://developer.apple.com/private-cloud-compute/) · [Create a development profile](https://developer.apple.com/help/account/provisioning-profiles/create-a-development-provisioning-profile/)
+
+Set `pcc_profile` to the profile’s display name and run this from the repository.
+
+```sh
+xcodebuild -project 'Lit Loop.xcodeproj' -scheme 'Lit Loop' \
+  -configuration 'PCC Test' -destination 'platform=macOS,arch=arm64' \
+  LIT_LOOP_PCC_PROFILE="$pcc_profile" build
+```
+
+Run the overflow test with the same profile. It sends a synthetic prompt to Apple to check that a request above the on-device limit succeeds with Private Cloud Compute.
+
+```sh
+TEST_RUNNER_LIT_LOOP_LIVE_PCC=1 xcodebuild -project 'Lit Loop.xcodeproj' \
+  -scheme 'Lit Loop' -configuration 'PCC Test' -destination 'platform=macOS,arch=arm64' \
+  LIT_LOOP_PCC_PROFILE="$pcc_profile" ENABLE_TESTABILITY=YES \
+  -only-testing:'Lit Loop Tests/NativeResponseInputTests/testLivePrivateCloudComputeOverflow' test
+```
 
 ## Drag-to-Applications installer
 
