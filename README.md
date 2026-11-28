@@ -1,27 +1,31 @@
 # Lit Loop
 
-Lit Loop installs and serves Apple MLX models on your Mac. Use **Models** to choose and run a model, **Apps** to connect a client, and **Settings** to manage storage and the server. Closing the window leaves the app in the menu bar. Quit to stop the server.
+Lit Loop is an experimental open-source Mac app for running local models. Use **Installed Models** to run a model, **Discover** to find new models, **Apps** to connect a client, and **Settings** to manage storage and the server. Closing the window leaves the app in the menu bar. Quit to stop local inference.
 
 ## Install from a disk image
 
-Open the Lit Loop DMG in Finder. Drag **Lit Loop** to the **Applications** folder on the right, eject the disk image, then open Lit Loop from Applications.
+Open the Lit Loop DMG in Finder. Drag **Lit Loop** to the **Applications** folder on the right, eject the disk image, then open Lit Loop from Applications. The disk image includes a short **Read Me** with the MIT License. On first open, Lit Loop asks you to acknowledge the experimental status of the app and the separate terms for models.
 
 ## Models
 
 [Browse the Apple MLX model catalog on the Lit Loop website](https://thierryc.github.io/lit-loop-site/apple-mlx-models.html).
 
-Under **Models → Discover**, filter by **Text**, **Coding**, **Vision**, **Audio**, **EmbedModel**, or **Decision Model**. Each entry links to its Hugging Face model card. Select **Download** to install an entry that fits your Mac. Lit Loop verifies the files against a pinned model revision before adding the model to **Installed**. Use **Import Folder…** for an existing supported model. The **Codex picker** tag identifies chat models that Lit Loop can expose to Codex once connected. To serve a chat model directly, open its three-dot menu in **Models → Installed** and choose **Start Server**. Its first inference request loads the model.
+The installer contains the app and its runtimes. **Discover** lists third-party model recommendations. When you choose **Download**, Lit Loop fetches the model files directly from Hugging Face or reuses a verified cached copy. You can also import model files from a folder. You’re responsible for checking the model card and license and using the model within its terms, including for commercial use. [Model licensing guide](docs/privacy-and-models.md#downloaded-models) · [Hugging Face terms](https://huggingface.co/terms-of-service)
+
+Thank you to [Hugging Face](https://huggingface.co/) for hosting these files and to the model authors, maintainers, and community contributors for making them available.
+
+> **Note on local AI.** Lit Loop runs its models on your Mac. Apple Intelligence uses the model built into macOS, and downloadable models are packaged for Apple’s MLX framework. Private Cloud Compute (PCC) is currently unavailable in the public release because it requires an entitlement from Apple and an eligible distribution build. On-device requests don’t count toward Apple’s daily PCC limit. [Apple’s Private Cloud Compute requirements](https://developer.apple.com/private-cloud-compute/)
+
+In **Discover**, filter by **Text**, **Coding**, **Vision**, **Audio**, **EmbedModel**, or **Decision Model**. Each entry links to its Hugging Face model card. Select **Download** to install an entry that fits your Mac. Lit Loop verifies the files against a pinned model revision before adding the model to **Installed Models**. Use **Import Folder…** for an existing supported model. The **Codex picker** tag identifies chat models that Lit Loop can expose to Codex once connected. To serve a chat model directly, open its three-dot menu in **Installed Models** and choose **Start Server**. Its first inference request loads the model.
 
 | Model | Capability |
 | --- | --- |
 | Apple Intelligence | On-device text and, on supported macOS 27 systems, image understanding. Spoken recordings use Apple’s on-device speech recognizer. macOS may download language assets on first use. It requires a supported Mac, macOS 26 or later, and Apple Intelligence enabled in System Settings. |
 | Qwen2.5 Instruct 0.5B, Instruct 1.5B and Coder 1.5B Instruct (4-bit) · **Recommended** | The Instruct models handle short text prompts. Look under Coding for the Coder variant. |
-| Qwen2.5 VL 3B 4-bit | Text and image input through the Responses endpoint. Vision imports must match the supported model configuration and image processor. |
+| Qwen2.5 VL 3B 4-bit | Text and image input through the Responses endpoint. Vision imports must match the supported model configuration and image processor. Research or evaluation only. Commercial use requires a separate license. [Qwen Research License](https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct/blob/main/LICENSE) |
 | Whisper tiny | Offline speech transcription with MLX. Start the model, choose **Transcribe File…**, and select a local recording. Transcription uses the Mac’s language by default. |
 | EmbeddingGemma 2 BF16 | Download the embedding model and its preprocessing files. Use **Show in Finder** to open the folder for use with the embedding runtime on its model card. |
 | Clef Flash 4-bit | Download the decision model, joint head, and MLX loader. Use the loader described on its model card to score choices. |
-
-The app runs Apple Intelligence on-device rather than using Private Cloud Compute (PCC), so it won’t count toward your daily limit.
 
 I’ll contact Apple to see whether PCC can be enabled for this use case. If anyone has a contact at Apple who can help, please let me know.
 
@@ -69,11 +73,16 @@ The shared picker follows updates to the source model catalogs and the Codex cli
 
 With the shared picker connected, quitting Lit Loop leaves ChatGPT open and keeps local models in the picker. A background router keeps GPT available, and local requests ask you to reopen Lit Loop. Reopening Lit Loop makes the local models available again. If macOS asks, allow Lit Loop under **System Settings → General → Login Items & Extensions**. To remove the picker entries and stop the router, use **Apps → ChatGPT → Disconnect**. Quitting a separate-provider connection restores its previous settings.
 
-Open **Llama App** from Apps to manage GGUF models, or **Ollama** to manage Ollama models. The Ollama switch in Apps reflects Ollama’s ChatGPT setting when configured. When Lit Loop manages the shared picker, use that switch to include or remove Ollama models.
-
-In **Apps → Companion apps**, the Ollama and llama.cpp switches appear while their respective Mac apps are running. Connect the shared Codex picker to use them. The Ollama switch publishes the models chosen in Ollama’s ChatGPT settings. The llama.cpp switch publishes the text-generating models from Llama App’s local server, including unloaded models. Their picker names end in **· llama.cpp**. Llama App handles loading when a request arrives. Companion switches are managed in **Apps**. The menu bar switch controls the Codex connection.
-
 Codex can send a delegated task in multiple text parts or put a literal task sentence after its routing header in a field named `encrypted_content`. Lit Loop prefers explicit text and recognizes a literal sentence in that field when it is the only payload. The task enters the model as user input. If only opaque data is available, the bridge returns an input error before streaming. The system model also enforces its context budget, including developer instructions and tools.
+
+## Other ways to run models locally
+
+Ollama and Llama App are two more ways to run models on your Mac. Lit Loop can bring models from both apps into the same Codex model picker alongside Apple Intelligence and the MLX models installed in Lit Loop.
+
+- **Ollama** makes it easy to discover, download, and try models from its catalog. Lit Loop adds the models you select in Ollama’s ChatGPT settings. Choose a locally installed model to run it on your Mac. [Ollama for macOS](https://ollama.com/download/mac)
+- **Llama App (llama.cpp)** is a native macOS menu bar app with GGUF model recommendations tailored to your Mac. Lit Loop adds the text-generating models listed by Llama App’s local server, including unloaded models. They appear with **· llama.cpp** in Codex, and Llama App loads them when a request arrives. [Llama App for macOS](https://github.com/ggml-org/Llama-macOS) · [llama.cpp](https://github.com/ggml-org/llama.cpp)
+
+Open either app from **Apps** in Lit Loop. With the app running, choose **Connect** next to **ChatGPT**, then enable its switch under **Apps → Companion apps**. You can use the same switch to remove its models from the Codex picker.
 
 ## Server and settings
 
@@ -107,4 +116,4 @@ Apple Intelligence shares one session context across instructions, chat history,
 
 Before connecting Codex, you can save a private copy of your user configuration. If a connection stops working, the recovery guide identifies each setting Lit Loop changes and explains how to restore earlier values while preserving later edits. [Codex configuration and manual recovery](docs/codex-recovery.md)
 
-Lit Loop’s original code and documentation are released under the [MIT License](LICENSE). Each downloaded model, third-party library and brand mark has its own terms. Review generated output before using it or letting a coding client act on it. [Rights and distribution](docs/rights.md) · [Dependency notices](Lit%20Loop/ThirdPartyNotices.txt) · [Report a security issue](SECURITY.md) · [Public release review](docs/release-readiness.md)
+Lit Loop’s original code and documentation are provided **as is, without warranty**, under the [MIT License](LICENSE). The app may contain bugs, and models can produce incorrect output. Review results and tool actions before relying on them. Models, third-party libraries, and brand marks have separate terms. [Rights and distribution](docs/rights.md) · [Dependency notices](Lit%20Loop/ThirdPartyNotices.txt) · [Report a security issue](SECURITY.md) · [Public release review](docs/release-readiness.md)

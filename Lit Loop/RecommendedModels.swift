@@ -27,10 +27,16 @@ struct RecommendedModels: View {
         let visible = recommended.filter { model in category.map { model.categories.contains($0) } ?? true }
         let categories = CatalogModel.Category.allCases
         VStack(alignment: .leading, spacing: 10) {
+            Link(destination: CatalogModel.websiteURL) {
+                Label("Browse models on the website", systemImage: "arrow.up.right")
+            }
             Picker("Category", selection: $category) {
                 Text("All categories").tag(nil as CatalogModel.Category?)
                 ForEach(categories, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
             }.pickerStyle(.menu)
+            Text("Suggested third-party models. Check each model’s license before downloading from Hugging Face.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if visible.isEmpty {
@@ -141,13 +147,12 @@ struct RecommendedModels: View {
             .accessibilityElement(children: .combine)
             Text(model.purpose).foregroundStyle(.secondary)
             Text(metadata).font(.caption).foregroundStyle(.secondary)
-            if model.id == "qwen25-vl-3b-mlx" {
-                Link("Review Qwen’s research license before use", destination: URL(string: "https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct/blob/main/LICENSE")!)
-                    .font(.caption)
+            if let license = model.researchLicenseURL {
+                ModelResearchLicenseNotice(url: license)
             }
-            Link(destination: url) { Label("View on Hugging Face", systemImage: "link") }
+            Link(destination: url) { Label("Model card and license", systemImage: "link") }
                 .font(.caption)
-                .accessibilityLabel("View \(model.name) on Hugging Face")
+                .accessibilityLabel("Read the \(model.name) model card and license on Hugging Face")
         }
     }
 
@@ -163,6 +168,19 @@ struct RecommendedModels: View {
 
     private func refreshDiskSpace() {
         availableBytes = !state.saveDownloadsToHub && state.modelDirectoryIssue == nil ? ModelDirectory.availableBytes(at: state.modelDirectory) : nil
+    }
+}
+
+struct ModelResearchLicenseNotice: View {
+    let url: URL
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Research or evaluation only. Commercial use requires a separate license.")
+                .foregroundStyle(.secondary)
+            Link("Qwen Research License", destination: url)
+        }
+        .font(.caption)
     }
 }
 

@@ -19,7 +19,7 @@ Codex and companion apps control their own histories, logs, account data and ret
 
 Apple’s terms apply when you use Apple Intelligence through Lit Loop, including from Codex. For guidance on permitted use, usage limits and availability, consult Apple’s current [Apple Intelligence Usage Terms](https://support.apple.com/en-us/148587).
 
-Apple documents a **4,096-token session context** for its default on-device model. In Lit Loop, **Models → Installed → Apple Intelligence → ⓘ** shows the capacity reported by the installed framework. Instructions, previous turns, tool definitions, tool results, the current prompt and the generated reply all use that window. For example, 3,500 tokens already in a 4,096-token window leave at most 596 for everything else. This is a per-session capacity. Lit Loop offers no daily token allowance or guarantee of a particular response length, throughput or availability. Hardware, OS, language, enabled features and model readiness matter. [Apple’s context-window guide](https://developer.apple.com/documentation/foundationmodels/managing-the-context-window)
+Apple documents a **4,096-token session context** for its default on-device model. In Lit Loop, **Installed Models → Apple Intelligence → ⓘ** shows the capacity reported by the installed framework. Instructions, previous turns, tool definitions, tool results, the current prompt and the generated reply all use that window. For example, 3,500 tokens already in a 4,096-token window leave at most 596 for everything else. This is a per-session capacity. Lit Loop offers no daily token allowance or guarantee of a particular response length, throughput or availability. Hardware, OS, language, enabled features and model readiness matter. [Apple’s context-window guide](https://developer.apple.com/documentation/foundationmodels/managing-the-context-window)
 
 For a fresh Apple Intelligence chat that exceeds the context limit, Lit Loop can retry without Codex’s desktop feature guide and optional tools. The retry keeps your prompt and other instructions, including Codex’s permission instructions. Requests with required tools or earlier assistant or tool output still use the full context.
 
@@ -29,7 +29,7 @@ Use the Apple model in accordance with Apple’s Foundation Models acceptable-us
 
 ## Downloaded models
 
-The release archive contains runtime code. Weights are obtained separately. Check the pinned model card, its upstream license, and terms for your intended use before downloading, fine-tuning, serving or redistributing weights. A conversion to MLX or an ungated download does not change the upstream grant.
+The release archive contains the app and its runtimes. Discover lists third-party recommendations, and the selected files come directly from Hugging Face or a verified local cache. You can also import your own files. Check the pinned model card, the upstream license, and the terms for your intended use before downloading, importing, fine-tuning, serving, or redistributing weights. MLX conversions and downloads open to the public remain subject to the upstream grant. [Hugging Face terms](https://huggingface.co/terms-of-service)
 
 | Catalog entry | License evidence checked on November 27, 2026 |
 | --- | --- |

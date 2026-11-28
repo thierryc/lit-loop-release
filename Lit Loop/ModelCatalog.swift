@@ -57,6 +57,7 @@ struct CatalogModel: Identifiable, Sendable {
         return .text
     }
 
+    static let websiteURL = URL(string: "https://thierryc.github.io/lit-loop-site/apple-mlx-models.html")!
     static let recommendedPickerIDs: Set<String> = ["qwen25-05b-mlx", "qwen25-15b-mlx", "qwen25-coder-15b-mlx"]
     var recommendedForPicker: Bool { Self.recommendedPickerIDs.contains(id) }
 
@@ -80,6 +81,10 @@ struct CatalogModel: Identifiable, Sendable {
     var size: String { ByteCountFormatter.string(fromByteCount: downloadBytes, countStyle: .file) }
 
     var repositoryURL: URL { URL(string: "https://huggingface.co")!.appending(path: repository) }
+    var researchLicenseURL: URL? {
+        guard id == "qwen25-vl-3b-mlx" else { return nil }
+        return URL(string: "https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct/blob/main/LICENSE")
+    }
 
     func artifact(for file: File) -> DownloadArtifact {
         let url = repositoryURL.appending(path: "resolve")

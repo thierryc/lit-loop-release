@@ -102,9 +102,12 @@ struct ModelDetails: View {
                     Section("Files") {
                         if let catalog {
                             LabeledContent("Download size", value: catalog.size)
-                            LabeledContent("Model card") {
+                            LabeledContent("Model card and license") {
                                 Link(catalog.repository, destination: catalog.repositoryURL
                                     .appending(path: "blob").appending(path: catalog.revision).appending(path: "README.md"))
+                            }
+                            if let license = catalog.researchLicenseURL {
+                                ModelResearchLicenseNotice(url: license)
                             }
                         }
                         if let bytes = metadata?.weightBytes {

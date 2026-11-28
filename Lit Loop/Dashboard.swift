@@ -20,12 +20,12 @@ struct Dashboard: View {
                     .tag(destination)
             }
             .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 145, ideal: 170, max: 220)
+            .navigationSplitViewColumnWidth(min: 162, ideal: 180, max: 220)
         } detail: {
             Group {
                 switch navigation.section {
                 case .apps: AppsView(state: state, showHelp: navigation.showConnectionHelp)
-                case .models: ModelsView(state: state, navigation: navigation)
+                case .installedModels, .discover: ModelLibraryView(state: state, navigation: navigation)
                 case .settings: SettingsView(state: state)
                 case .help: CodexHelpView(showRecovery: navigation.showConnectionHelp)
                 }
@@ -359,10 +359,9 @@ private extension View {
     }
 }
 
-private struct ModelsView: View {
+private struct ModelLibraryView: View {
     let state: LoopState
     let navigation: WindowNavigation
-    private enum Tab: String, CaseIterable { case installed = "Installed", discover = "Discover" }
     private enum Sheet: Identifiable {
         case storage, transcription(URL), details(LocalModel?, CatalogModel?), python(ModelPythonExample)
         var id: String {
@@ -375,22 +374,12 @@ private struct ModelsView: View {
         }
     }
 
-    @State private var tab = Tab.installed
     @State private var category: CatalogModel.Category?
     @State private var sheet: Sheet?
     @State private var pendingRemoval: LocalModel?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Picker("Library", selection: $tab) {
-                    ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .labelsHidden().pickerStyle(.segmented).fixedSize()
-                Spacer()
-                Button("Import Folder…", systemImage: "folder.badge.plus", action: chooseModel)
-                    .disabled(!NativeModel.supportsMLX || state.downloadingID != nil)
-            }
             if let issue = state.modelDirectoryIssue {
                 VStack(alignment: .leading, spacing: 6) {
                     Label(state.modelDirectoryIssueTitle, systemImage: "externaldrive.badge.exclamationmark").font(.headline)
@@ -404,25 +393,7 @@ private struct ModelsView: View {
                     }
                 }
             }
-            if tab == .installed {
-                Picker("Category", selection: $category) {
-                    Text("All categories").tag(nil as CatalogModel.Category?)
-                    ForEach(CatalogModel.Category.allCases.filter { category in
-                        CatalogModel.all.contains { $0.categories.contains(category) }
-                    }, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
-                }
-                .fixedSize()
-                if state.hasChatModels {
-                    VStack(alignment: .leading, spacing: 4) {
-                        if !state.linked {
-                            Text("Connect ChatGPT in Apps to use local chat models in Codex.")
-                        }
-                        Text("Codex loads the model you choose when you send a prompt. To connect another app directly, open the model’s three-dot menu and choose **Start Server**.")
-                    }
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                }
+            if navigation.section == .installedModels {
                 installedModels
             } else {
                 RecommendedModels(state: state, downloadFocus: navigation.downloadFocus) { catalog in
@@ -431,13 +402,9 @@ private struct ModelsView: View {
             }
         }
         .padding(24)
-        .onChange(of: navigation.downloadFocus, initial: true) { _, focus in
-            if focus != nil { tab = .discover }
-        }
-        .onChange(of: tab) { _, selection in
-            if selection == .installed { navigation.downloadFocus = nil }
-        }
         .toolbar {
+            Button("Import Folder…", systemImage: "folder.badge.plus", action: chooseModel)
+                .disabled(!NativeModel.supportsMLX || state.downloadingID != nil)
             Button("Refresh Library", systemImage: "arrow.clockwise") { Task { await state.refreshModelLibrary() } }
                 .keyboardShortcut("r")
             Button("Manage Storage…", systemImage: "internaldrive") { sheet = .storage }
@@ -465,11 +432,30 @@ private struct ModelsView: View {
         } message: { model in Text(model.libraryName) }
     }
 
+    @ViewBuilder
     private var installedModels: some View {
+        Picker("Category", selection: $category) {
+            Text("All categories").tag(nil as CatalogModel.Category?)
+            ForEach(CatalogModel.Category.allCases.filter { category in
+                CatalogModel.all.contains { $0.categories.contains(category) }
+            }, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
+        }
+        .fixedSize()
+        if state.hasChatModels {
+            VStack(alignment: .leading, spacing: 4) {
+                if !state.linked {
+                    Text("Connect ChatGPT in Apps to use local chat models in Codex.")
+                }
+                Text("Codex loads the model you choose when you send a prompt. To connect another app directly, open the model’s three-dot menu and choose **Start Server**.")
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
         let models = state.mlxModels.filter { model in category.map { model.categories.contains($0) } ?? true }
         let systemMatches = category == nil || category == .text || (category == .vision && NativeModel.systemSupportsImages) || (category == .audio && NativeModel.systemSupportsSpeech)
         let showSystem = systemMatches && ProcessInfo.processInfo.isOperatingSystemAtLeast(.init(majorVersion: 26, minorVersion: 0, patchVersion: 0))
-        return ScrollView {
+        ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
                 if showSystem {
                     modelRow(nil)
@@ -483,14 +469,13 @@ private struct ModelsView: View {
                     } description: {
                         if !NativeModel.supportsMLX { Text("MLX models require Apple silicon and macOS 27 or later.") }
                     } actions: {
-                        if NativeModel.supportsMLX { Button("Browse Downloads") { tab = .discover } }
+                        if NativeModel.supportsMLX { Button("Open Discover") { navigation.showDiscover() } }
                     }
                 }
                 if category == nil && state.managesCompanionModels {
                     companionModels("Managed by Ollama", models: state.pickerOllamaModels)
                     companionModels("Managed by Llama App", models: state.pickerLlamaModels)
                 }
-                HuggingFaceDownloadActions(state: state)
             }
             .padding(1)
         }
@@ -633,7 +618,7 @@ private struct ModelsView: View {
         panel.prompt = "Add MLX Model"
         if panel.runModal() == .OK, let file = panel.url {
             state.addModels([file])
-            tab = .installed
+            navigation.section = .installedModels
         }
     }
 

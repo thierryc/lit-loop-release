@@ -47,6 +47,9 @@ private struct HuggingFaceDownloadView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Download from Hugging Face").font(.headline)
+            Text("Review the model card and make sure its license permits your intended use.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
             TextField("https://huggingface.co/owner/model", text: $link)
                 .accessibilityLabel("Model repository link")
                 .onChange(of: link) { _, _ in

@@ -1,6 +1,6 @@
 # Public release review
 
-**November 28, 2026 — build 39 passed VirtualBuddy acceptance. The first official release is on hold.** Build 27 was a private beta. The clean release repository starts with build 28. GitHub reports that the release repository is private and has no releases.
+**The first release candidate is Lit Loop 1.2.0 (build 42).** The release repository is private, and publication requires the owner's approval. VirtualBuddy verified the shutdown and reconnection flow in build 39, onboarding in build 40, and installation of the split model sidebar in build 41.
 
 The [local model test guide](local-model-tests.md) describes the supported test workflows and model limits.
 

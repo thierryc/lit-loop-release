@@ -20,7 +20,7 @@ func render(scale: Int, to output: URL) throws {
     let neutral = rgb(117, 117, 117)
     let gradient = CGGradient(colorsSpace: colors,
                               colors: [rgb(156, 152, 166), neutral, neutral, rgb(57, 56, 64)] as CFArray,
-                              locations: [0, 0.42, 0.7, 1])!
+                              locations: [0, 0.42, 0.9, 1])!
     ctx.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: canvas.height), options: [])
 
     ctx.setStrokeColor(rgb(236, 234, 245, alpha: 0.2))

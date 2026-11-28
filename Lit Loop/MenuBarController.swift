@@ -18,15 +18,18 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let defaults: UserDefaults
     private let state: LoopState
     private let navigation: WindowNavigation
+    private let acknowledgeFirstRun: () -> Bool
     private let openMainWindow: () -> Void
     private var pendingWelcome: Task<Void, Never>?
     private var menuOpen = false
 
     init(state: LoopState, navigation: WindowNavigation, defaults: UserDefaults = .standard,
+         acknowledgeFirstRun: @escaping () -> Bool = { true },
          openMainWindow: @escaping () -> Void) {
         self.state = state
         self.navigation = navigation
         self.defaults = defaults
+        self.acknowledgeFirstRun = acknowledgeFirstRun
         self.openMainWindow = openMainWindow
         super.init()
         statusItem.autosaveName = "Lit Loop"
@@ -90,6 +93,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         guard localModels.isEnabled else { return }
         menu.cancelTracking()
         Task {
+            guard acknowledgeFirstRun() else { return }
             await state.requestPickerChange(.connection(!state.linked))
             if state.notice != nil { openWindow() }
         }
@@ -114,12 +118,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func openModels() {
-        navigation.section = .models
+        navigation.section = .installedModels
         openWindow()
     }
 
     @objc private func openModelCatalog() {
-        NSWorkspace.shared.open(URL(string: "https://thierryc.github.io/lit-loop-site/apple-mlx-models.html")!)
+        NSWorkspace.shared.open(CatalogModel.websiteURL)
     }
 
     @objc private func openSettings() {

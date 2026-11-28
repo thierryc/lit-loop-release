@@ -4,7 +4,8 @@ import SwiftUI
 
 enum AppSection: String, CaseIterable, Identifiable {
     case apps = "Apps"
-    case models = "Models"
+    case installedModels = "Installed Models"
+    case discover = "Discover"
     case settings = "Settings"
     case help = "Help"
 
@@ -14,7 +15,8 @@ enum AppSection: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .apps: "square.grid.2x2"
-        case .models: "square.3.layers.3d"
+        case .installedModels: "square.3.layers.3d"
+        case .discover: "magnifyingglass"
         case .settings: "gearshape"
         case .help: "questionmark.circle"
         }
@@ -26,7 +28,7 @@ enum AppSection: String, CaseIterable, Identifiable {
 final class WindowNavigation {
     private let defaults: UserDefaults
     var recoveryGuide: URL?
-    var downloadFocus: DownloadFocus?
+    private(set) var downloadFocus: DownloadFocus?
 
     struct DownloadFocus: Equatable {
         let modelID: CatalogModel.ID
@@ -39,13 +41,20 @@ final class WindowNavigation {
 
     var section: AppSection {
         didSet {
-            if section != oldValue { defaults.set(section.rawValue, forKey: AppSection.preference) }
+            guard section != oldValue else { return }
+            if section != .discover { downloadFocus = nil }
+            defaults.set(section.rawValue, forKey: AppSection.preference)
         }
     }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        section = defaults.string(forKey: AppSection.preference).flatMap(AppSection.init(rawValue:)) ?? .models
+        section = defaults.string(forKey: AppSection.preference).flatMap(AppSection.init(rawValue:)) ?? .installedModels
+    }
+
+    func showDiscover(downloadID: CatalogModel.ID? = nil) {
+        section = .discover
+        downloadFocus = downloadID.map { DownloadFocus(modelID: $0) }
     }
 
     func openSettings(in showMainWindow: () -> Void) {
@@ -94,6 +103,7 @@ struct LitLoopApp: App {
             CommandGroup(after: .appInfo) { UpdateMenuButton() }
             CommandGroup(replacing: .appSettings) {
                 Button("Settings…") {
+                    guard delegate.acknowledgeFirstRun() else { return }
                     delegate.navigation.openSettings {
                         openWindow(id: "main")
                         NSApp.activate()
@@ -112,13 +122,14 @@ final class LoopAppDelegate: NSObject, NSApplicationDelegate {
     var showMainWindow: (() -> Void)?
     private var menuBar: MenuBarController?
     private var isPreparing = false
+    private let firstRunNotice = FirstRunNotice()
+    private var pendingDownloadURLs: [URL] = []
     private var testHost: Bool {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil || NSClassFromString("XCTestCase") != nil
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard !testHost else { return }
-        AppUpdates.shared.start()
         state.startCatalogMonitor()
         Task { await state.refreshModelLibrary() }
         let center = NSWorkspace.shared.notificationCenter
@@ -128,31 +139,50 @@ final class LoopAppDelegate: NSObject, NSApplicationDelegate {
         let launchEvent = NSAppleEventManager.shared().currentAppleEvent
         let viaLogin = launchEvent?.eventID == AEEventID(kAEOpenApplication)
             && launchEvent?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
-        menuBar = MenuBarController(state: state, navigation: navigation) { [weak self] in
-            self?.showMainWindow?()
-        }
+        menuBar = MenuBarController(state: state, navigation: navigation, acknowledgeFirstRun: { [weak self] in
+            self?.acknowledgeFirstRun() == true
+        }, openMainWindow: { [weak self] in
+            guard let self, acknowledgeFirstRun() else { return }
+            showMainWindow?()
+        })
         if !viaLogin {
+            guard acknowledgeFirstRun() else { return }
             showMainWindow?()
             menuBar?.scheduleWelcome()
         }
+        AppUpdates.shared.start()
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls where url.scheme == "litloop" {
-            navigation.section = .models
+        let downloads = urls.filter { $0.scheme == "litloop" }
+        guard !downloads.isEmpty else { return }
+        pendingDownloadURLs.append(contentsOf: downloads)
+        guard acknowledgeFirstRun() else { return }
+        showMainWindow?()
+        application.activate()
+    }
+
+    func acknowledgeFirstRun() -> Bool {
+        guard testHost || firstRunNotice.acknowledge(present: {
+            NSApp.activate()
+            if firstRunNotice.makeAlert().runModal() == .alertFirstButtonReturn { return true }
+            pendingDownloadURLs.removeAll()
+            Task { NSApp.terminate(nil) }
+            return false
+        }) else { return false }
+        let downloads = pendingDownloadURLs
+        pendingDownloadURLs.removeAll()
+        for url in downloads {
             do {
                 let model = try state.openCatalogDownload(url)
-                navigation.downloadFocus = .init(modelID: model.id)
+                navigation.showDiscover(downloadID: model.id)
             } catch {
-                if let active = state.downloadingID,
-                   CatalogModel.all.contains(where: { $0.id == active }) {
-                    navigation.downloadFocus = .init(modelID: active)
-                }
+                let focusedModel = CatalogModel.all.first { $0.id == state.downloadingID }
+                navigation.showDiscover(downloadID: focusedModel?.id)
                 state.notice = error.localizedDescription
             }
-            showMainWindow?()
-            application.activate()
         }
+        return true
     }
 
     @objc private func volumeDidChange(_ notification: Notification) {
@@ -160,6 +190,7 @@ final class LoopAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard acknowledgeFirstRun() else { return false }
         showMainWindow?()
         menuBar?.scheduleWelcome()
         return true
@@ -225,6 +256,54 @@ final class LoopAppDelegate: NSObject, NSApplicationDelegate {
             navigation.section = .apps
             showMainWindow?()
             navigation.showConnectionHelp()
+        }
+    }
+}
+
+@MainActor
+final class FirstRunNotice: NSObject {
+    private static let key = "onboarding.acknowledgedExperimentalUse"
+    private let defaults: UserDefaults
+    private var presenting = false
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    func acknowledge(present: () -> Bool) -> Bool {
+        if defaults.bool(forKey: Self.key) { return true }
+        guard !presenting else { return false }
+        presenting = true
+        defer { presenting = false }
+        guard present() else { return false }
+        defaults.set(true, forKey: Self.key)
+        return true
+    }
+
+    func makeAlert() -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = "Before you use Lit Loop"
+        alert.informativeText = """
+        Lit Loop is experimental open-source software provided as is under the MIT License, without warranty. Bugs and incorrect model output are possible. Review results and tool actions before relying on them.
+
+        The installer contains the app and its runtimes. Discover recommends third-party models. When you choose a download, Lit Loop retrieves the files from Hugging Face or uses your cache. Review each model’s license before downloading or importing it, and make sure it permits your intended use.
+
+        Thank you to Hugging Face, the model authors, and the community contributors who make these models available.
+        """
+        alert.addButton(withTitle: "I Understand")
+        alert.addButton(withTitle: "Quit").keyEquivalent = "\u{1b}"
+        if Bundle.main.url(forResource: "LICENSE", withExtension: nil) != nil {
+            let license = NSButton(title: "Read the MIT License", target: self, action: #selector(openLicense))
+            license.bezelStyle = .inline
+            license.sizeToFit()
+            alert.accessoryView = license
+        }
+        return alert
+    }
+
+    @objc private func openLicense() {
+        if let url = Bundle.main.url(forResource: "LICENSE", withExtension: nil) {
+            NSWorkspace.shared.open(url)
         }
     }
 }

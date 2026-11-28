@@ -73,7 +73,7 @@ TEST_RUNNER_LIT_LOOP_LIVE_PCC=1 xcodebuild -project 'Lit Loop.xcodeproj' \
 
 ## Drag-to-Applications installer
 
-The DMG is the download for a first installation. When it opens in Finder, drag **Lit Loop** along the arrow to **Applications**, eject the disk image, and open Lit Loop from Applications. The updater uses the separately signed ZIP.
+The DMG is the download for a first installation. When it opens in Finder, drag **Lit Loop** along the arrow to **Applications**, eject the disk image, and open Lit Loop from Applications. The disk image includes a **Read Me** with the app’s experimental-use notice, model-license guidance, and full MIT License. The updater uses the separately signed ZIP.
 
 Build the installer on macOS with Xcode and a Developer ID export. Set `tools` to Sparkle’s pinned bin directory as above. Install the packaging dependencies in a virtual environment. The installer artwork is rendered at standard and Retina resolution during packaging.
 

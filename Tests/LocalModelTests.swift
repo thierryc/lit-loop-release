@@ -237,12 +237,35 @@ final class LocalModelTests: XCTestCase {
         XCTAssertEqual(NSApp.activationPolicy(), .regular)
     }
 
+    func testFirstRunAcknowledgmentPersistsOnlyAfterConfirmation() throws {
+        let suite = "LitLocalLoop.FirstRunTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let notice = FirstRunNotice(defaults: defaults)
+
+        XCTAssertFalse(notice.acknowledge {
+            XCTAssertFalse(notice.acknowledge {
+                XCTFail("An already open acknowledgment must not display a second alert.")
+                return true
+            })
+            return false
+        })
+        XCTAssertTrue(notice.acknowledge { true })
+        XCTAssertTrue(FirstRunNotice(defaults: defaults).acknowledge {
+            XCTFail("An accepted acknowledgment must not display on another launch.")
+            return false
+        })
+        let alert = notice.makeAlert()
+        XCTAssertEqual(alert.buttons.map(\.title), ["I Understand", "Quit"])
+        XCTAssertEqual((alert.accessoryView as? NSButton)?.title, "Read the MIT License")
+    }
+
     func testSettingsRoutePersistsBeforeOpeningTheMainWindow() throws {
         let suite = "LitLocalLoop.SidebarTests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let navigation = WindowNavigation(defaults: defaults)
-        XCTAssertEqual(navigation.section, .models)
+        XCTAssertEqual(navigation.section, .installedModels)
         navigation.section = .apps
         XCTAssertEqual(WindowNavigation(defaults: defaults).section, .apps)
 
@@ -254,7 +277,29 @@ final class LocalModelTests: XCTestCase {
         }
         XCTAssertEqual(windowOpens, 1)
         defaults.set("Chat", forKey: AppSection.preference)
-        XCTAssertEqual(WindowNavigation(defaults: defaults).section, .models)
+        XCTAssertEqual(WindowNavigation(defaults: defaults).section, .installedModels)
+    }
+
+    func testModelSidebarMigrationAndDownloadFocus() throws {
+        let suite = "LitLocalLoop.ModelSidebarTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("Models", forKey: AppSection.preference)
+        let navigation = WindowNavigation(defaults: defaults)
+        XCTAssertEqual(navigation.section, .installedModels)
+
+        let model = try XCTUnwrap(CatalogModel.all.first)
+        navigation.showDiscover(downloadID: model.id)
+        XCTAssertEqual(navigation.section, .discover)
+        XCTAssertEqual(navigation.downloadFocus?.modelID, model.id)
+        XCTAssertEqual(WindowNavigation(defaults: defaults).section, .discover)
+
+        let firstFocus = navigation.downloadFocus
+        navigation.showDiscover(downloadID: model.id)
+        XCTAssertNotEqual(navigation.downloadFocus, firstFocus)
+        navigation.section = .installedModels
+        XCTAssertNil(navigation.downloadFocus)
+        XCTAssertEqual(WindowNavigation(defaults: defaults).section, .installedModels)
     }
 
     func testSidebarDestinationsRenderDuringLoginItemLookup() async throws {
@@ -306,7 +351,9 @@ final class LocalModelTests: XCTestCase {
         await fulfillment(of: [started], timeout: 2)
         try await select(.apps)
         try await select(.help)
-        try await select(.models)
+        try await select(.installedModels)
+        try await select(.discover)
+        try await select(.installedModels)
         XCTAssertNil(login.status)
     }
 

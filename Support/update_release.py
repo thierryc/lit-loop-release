@@ -89,10 +89,14 @@ def make_dmg(app, output, tools, rehearsal):
     with tempfile.TemporaryDirectory(dir=output) as folder:
         work = Path(folder)
         image = work / target.name
-        run("swift", Path(__file__).with_name("installer_background.swift"), work)
-        locations = {app.name: (142, 130), "Applications": (434, 130)}
+        support = Path(__file__).resolve().parent
+        run("swift", support / "installer_background.swift", work)
+        readme = work / "Read Me.txt"
+        readme.write_bytes((support / "installer_readme.txt").read_bytes().rstrip() + b"\n\n"
+                           + (support.parent / "LICENSE").read_bytes())
+        locations = {app.name: (142, 130), "Applications": (434, 130), readme.name: (288, 213)}
         dmgbuild.build_dmg(str(image), "Lit Loop", settings={
-            "format": "UDZO", "files": [str(app)], "symlinks": {"Applications": "/Applications"},
+            "format": "UDZO", "files": [str(app), str(readme)], "symlinks": {"Applications": "/Applications"},
             "window_rect": ((140, 140), (576, 300)), "icon_size": 96, "text_size": 13,
             "icon_locations": locations,
             "background": str(work / "background.png"),
@@ -110,6 +114,8 @@ def make_dmg(app, output, tools, rehearsal):
             if (not (mount / ".background.tiff").is_file()
                     or os.readlink(mount / "Applications") != "/Applications"):
                 raise ValueError("The installer background or Applications shortcut is missing.")
+            if (mount / readme.name).read_bytes() != readme.read_bytes():
+                raise ValueError("The installer Read Me or MIT license is incomplete.")
             validate_product(mount / app.name, tools, public=not rehearsal)
         finally:
             run("hdiutil", "detach", mount)
