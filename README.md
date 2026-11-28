@@ -8,6 +8,8 @@ Open the Lit Loop DMG in Finder. Drag **Lit Loop** to the **Applications** folde
 
 ## Models
 
+[Browse the Apple MLX model catalog on the Lit Loop website](https://thierryc.github.io/lit-loop-site/apple-mlx-models.html).
+
 Under **Models → Discover**, filter by **Text**, **Coding**, **Vision**, **Audio**, **EmbedModel**, or **Decision Model**. Each entry links to its Hugging Face model card. Select **Download** to install an entry that fits your Mac. Lit Loop verifies the files against a pinned model revision before adding the model to **Installed**. Use **Import Folder…** for an existing supported model. The **Codex picker** tag identifies chat models that Lit Loop can expose to Codex once connected. To serve a chat model directly, open its three-dot menu in **Models → Installed** and choose **Start Server**. Its first inference request loads the model.
 
 | Model | Capability |
