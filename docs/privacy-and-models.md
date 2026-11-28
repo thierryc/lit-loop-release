@@ -31,11 +31,12 @@ Use the Apple model in accordance with Apple’s Foundation Models acceptable-us
 
 The release archive contains runtime code. Weights are obtained separately. Check the pinned model card, its upstream license, and terms for your intended use before downloading, fine-tuning, serving or redistributing weights. A conversion to MLX or an ungated download does not change the upstream grant.
 
-| Catalog entry | License evidence checked for build 27 |
+| Catalog entry | License evidence checked on November 27, 2026 |
 | --- | --- |
-| Qwen2.5 0.5B, 1.5B and Coder 1.5B Instruct | The pinned MLX cards identify Apache-2.0 and link to their respective Qwen upstream licenses. |
-| Qwen2.5 VL 3B Instruct | The conversion points to the **Qwen Research License Agreement**. Review the restrictions and obtain any required authorization before commercial use. [Upstream license](https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct/blob/main/LICENSE) |
-| Whisper tiny | The pinned Hugging Face card reports Apache-2.0. The bundled speech runtime has separate software notices. |
-| EmbeddingGemma 2 BF16 and Clef Flash 4-bit | Both conversion cards report Apache-2.0. Verify the base-model terms as well. Clef’s download includes a Python loader. Inspect that code before executing it in another runtime. |
+| Qwen2.5 0.5B, 1.5B and Coder 1.5B Instruct | The pinned MLX cards and the upstream Instruct licenses identify Apache-2.0. [0.5B license](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/blob/main/LICENSE) · [1.5B license](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct/blob/main/LICENSE) · [Coder 1.5B license](https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct/blob/main/LICENSE) |
+| Qwen2.5 VL 3B Instruct | The pinned conversion points to the **Qwen Research License Agreement**. It limits the grant to research or evaluation and requires a separate license for commercial use. The public catalog decision remains open. [Upstream license](https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct/blob/main/LICENSE) |
+| Whisper tiny | The pinned Hugging Face card reports Apache-2.0. OpenAI’s original Whisper repository identifies MIT for its code and original weights. The bundled speech runtime has separate software notices. [Pinned card](https://huggingface.co/openai/whisper-tiny/blob/169d4a4341b33bc18d8881c4b69c2e104e1cc0af/README.md) · [Original Whisper license](https://github.com/openai/whisper#license) |
+| EmbeddingGemma 2 BF16 | The pinned MLX card and Google’s upstream model card identify Apache-2.0. [Pinned card](https://huggingface.co/mlx-community/embeddinggemma-2-bf16/blob/1a4ffddb7905d3f63486748deabe091a01fb6201/README.md) · [Google model card](https://huggingface.co/google/embeddinggemma-2) |
+| Clef Flash 4-bit | The pinned MLX card, Cloudflare’s Clef Flash and its Qwen3.5-9B base identify Apache-2.0. Clef’s download includes a Python loader. Inspect the loader before executing it in another runtime. [Pinned card](https://huggingface.co/mlx-community/clef-flash-4bit/blob/b5adbe2c3a95200d4bf04a0727c8ec457157d5e1/README.md) · [Cloudflare model card](https://huggingface.co/Cloudflare/clef-flash#license) · [Qwen base](https://huggingface.co/Qwen/Qwen3.5-9B) |
 
 The catalog pins the repositories and revisions below each entry’s definition. Follow the revision-specific model card in Model Details. Models imported from a folder or a pasted link can have different licenses. [Catalog and pinned revisions](../Lit%20Loop/ModelCatalog.swift) · [Bundled dependency notices](../Lit%20Loop/ThirdPartyNotices.txt)

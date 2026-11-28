@@ -68,17 +68,23 @@ final class LoopState {
     private(set) var ollamaMessage: String?
     private var pickerInspection: Task<Void, Never>?
     @ObservationIgnored private var catalogMonitor: Task<Void, Never>?
+    private var shutdownTask: Task<Bool, Never>?
 
     private(set) var connectionStage: String?
     private(set) var toolCheckStage: String?
     var connectionActivity: String? {
+        if shutdownTask != nil { return "Closing Lit Loop…" }
         if let toolCheckStage { return toolCheckStage }
         if let connectionStage { return connectionStage }
         return integrating ? "Disconnecting from Codex…" : nil
     }
-    var canChangeConnection: Bool {
-        connectionActivity == nil && !changingClaude && !changingOllama && !restartingChatGPT && pickerInspection == nil && downloadingID == nil && phase != .starting && phase != .stopping
+    private var connectionOperationInProgress: Bool {
+        connectionStage != nil || integrating || changingClaude || changingOllama || restartingChatGPT || pickerInspection != nil
     }
+    var canChangeConnection: Bool {
+        shutdownTask == nil && toolCheckStage == nil && !connectionOperationInProgress && downloadingID == nil && phase != .starting && phase != .stopping
+    }
+    var hasCodexConnectionToRestore: Bool { linked || integrating }
     static let systemID = UUID(uuidString: "FB8CB70C-D06D-472E-A547-4C198D7F8E90")!
     @ObservationIgnored private var bridgeTask: Task<Void, Never>?
     private var bridgeKey = ""
@@ -183,6 +189,7 @@ final class LoopState {
     private let hardware = MacHardware()
     private let defaults: UserDefaults
     @ObservationIgnored private let integration: CodexIntegration
+    private let findCodexExecutable: @Sendable () -> URL?
     @ObservationIgnored private var processMonitor: Task<Void, Never>?
 
     @ObservationIgnored private var downloadTask: Task<Void, Never>?
@@ -262,9 +269,9 @@ final class LoopState {
 
     var selectedModel: LocalModel? { models.first { $0.id == selectedID } }
     var endpoint: URL { LocalResponsesClient.endpoint(port: port) }
-    var canEditLaunchSettings: Bool { phase == .stopped && !integrating && connectionStage == nil && !checkingTools }
+    var canEditLaunchSettings: Bool { shutdownTask == nil && phase == .stopped && !integrating && connectionStage == nil && !checkingTools }
     var canStart: Bool {
-        guard phase == .stopped else { return false }
+        guard shutdownTask == nil, phase == .stopped else { return false }
         if prefersSystem { return systemUnavailable == nil }
         if let selectedModel, selectedModel.isMLX { return NativeModel.supportsMLX && !selectedModel.kind.usesExternalRuntime && selectedModel.isAvailable }
         return false
@@ -276,8 +283,10 @@ final class LoopState {
     init(defaults: UserDefaults = .standard, integration: CodexIntegration = .init(),
          defaultModelDirectory: URL = ModelDownloads.root, hubCacheDirectory: URL = HuggingFaceCache.hubDirectory(),
          findHubCLI: @escaping @Sendable () -> URL? = { HuggingFaceCache.executable() },
-         loginItem: LoginItemSetting = .init()) {
+         loginItem: LoginItemSetting = .init(),
+         findCodexExecutable: @escaping @Sendable () -> URL? = { LoopState.codexExecutable() }) {
         self.findHubCLI = findHubCLI
+        self.findCodexExecutable = findCodexExecutable
         self.saveDownloadsToHub = defaults.bool(forKey: Self.cachePreference)
         self.hubCacheDirectory = hubCacheDirectory
         self.loginItem = loginItem
@@ -313,11 +322,11 @@ final class LoopState {
     }
 
     func startCatalogMonitor() {
-        guard catalogMonitor == nil else { return }
+        guard catalogMonitor == nil, shutdownTask == nil else { return }
         networkMonitor = Task { [weak self] in
             while !Task.isCancelled {
                 let ip = await InferenceNetwork.tailscaleAddress()
-                guard let self else { return }
+                guard !Task.isCancelled, let self else { return }
                 if self.tailscaleIP != ip { self.tailscaleIP = ip }
                 if self.networkMode == .lan {
                     let address = await Task.detached(priority: .utility) { InferenceNetwork.lanAddress }.value
@@ -328,6 +337,7 @@ final class LoopState {
                     await self.externalBridge?.value
                     self.externalBridge = nil
                     self.boundExternalIP = nil
+                    guard !Task.isCancelled else { return }
                     if let ip, let native = self.native {
                         do { try await self.startExternalListener(native, ip: ip) }
                         catch { self.notice = error.localizedDescription }
@@ -337,51 +347,26 @@ final class LoopState {
             }
         }
         catalogMonitor = Task { [weak self] in
-            // After an interrupted session the recorded loopback listener is gone.
-            if let self, self.linked, self.pickerListener == nil, let exe = Self.codexExecutable() {
-                if self.integration.recordedListenerIsRunning {
-                    self.linked = false
-                    self.sharedPicker = false
-                    self.notice = "The shared picker is already running in another copy of Lit Loop."
-                } else {
-                    let integration = self.integration
-                    self.connectionStage = "Recovering Codex settings…"
-                    if self.sharedPicker && integration.recordedLibrary {
-                        do {
-                            let owned = try await Task.detached { try integration.ownsPickerSettings(executable: exe) }.value
-                            if owned {
-                                await self.changeIntegration(true, resuming: true)
-                            } else {
-                                await self.changeIntegration(false)
-                            }
-                        } catch {
-                            self.notice = error.localizedDescription
-                        }
-                        self.connectionStage = nil
-                    } else {
-                        let resumeLegacy = self.sharedPicker && (integration.recordedAlias == "lit-loop-apple" || self.models.contains { $0.alias == integration.recordedAlias })
-                        let owned = (try? await Task.detached { try integration.ownsPickerSettings(executable: exe) }.value) == true
-                        await self.changeIntegration(false)
-                        self.connectionStage = nil
-                        if resumeLegacy && owned && !self.linked && self.hasChatModels {
-                            await self.setCodexConnection(true)
-                        }
-                    }
-                }
+            // A leftover receipt is for restoring settings, never for reconnecting automatically.
+            if let self, self.shutdownTask == nil, self.linked, self.libraryListener == nil {
+                self.connectionStage = "Recovering Codex settings…"
+                await self.changeIntegration(false, refreshCompanions: false)
+                self.connectionStage = nil
             }
             var previous: [URL: Date]?
             var published: [LocalModelDescriptor]?
             while !Task.isCancelled {
                 if let self, self.canChangeConnection {
-                    let integration = self.integration, catalog = self.ollamaCatalog
+                    let integration = self.integration, catalog = self.ollamaCatalog, findExecutable = self.findCodexExecutable
                     let dates = await Task.detached(priority: .utility) { () -> [URL: Date]? in
-                        guard let executable = Self.codexExecutable() else { return nil }
+                        guard let executable = findExecutable() else { return nil }
                         var dates: [URL: Date] = [:]
                         for url in integration.watchedFiles(executable: executable, ollamaCatalog: catalog) {
                             dates[url] = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
                         }
                         return dates
                     }.value
+                    guard !Task.isCancelled else { return }
                     if self.libraryActive {
                         let onDeviceAvailable = NativeModel.systemUnavailable == nil
                         let cloudAvailable = onDeviceAvailable && NativeModel.privateCloudComputeAvailable
@@ -421,7 +406,7 @@ final class LoopState {
 
     private func inspectPickerConfiguration() async {
         systemUnavailable = NativeModel.systemUnavailable
-        guard let executable = await Task.detached(operation: Self.codexExecutable).value else { return }
+        guard let executable = await Task.detached(operation: findCodexExecutable).value else { return }
         let integration = self.integration
         do {
             let status = try await Task.detached { try integration.ollamaStatus(executable: executable) }.value
@@ -455,7 +440,7 @@ final class LoopState {
     }
 
     private func setManagedOllama(_ enabled: Bool) async -> Bool {
-        guard managesCompanionModels, ollamaDetected, canChangeConnection, let exe = Self.codexExecutable() else { return false }
+        guard managesCompanionModels, ollamaDetected, canChangeConnection, let exe = findCodexExecutable() else { return false }
         changingOllama = true
         defer { changingOllama = false }
         do {
@@ -471,7 +456,7 @@ final class LoopState {
     }
 
     private func setManagedLlama(_ enabled: Bool) async -> Bool {
-        guard managesCompanionModels, canChangeConnection, let exe = Self.codexExecutable() else { return false }
+        guard managesCompanionModels, canChangeConnection, let exe = findCodexExecutable() else { return false }
         connectionStage = "Updating llama.cpp models…"
         let previous = llamaCatalog
         defer { connectionStage = nil }
@@ -640,7 +625,7 @@ final class LoopState {
     }
 
     private func beginDownload(_ model: CatalogModel, startWhenReady: Bool, useModelFolder: Bool = false) -> Bool {
-        guard downloadingID == nil, mayInstall(model) else { return false }
+        guard shutdownTask == nil, downloadingID == nil, mayInstall(model) else { return false }
         defaults.set(libraryOwner.uuidString, forKey: "models.owner")
         // A repaired snapshot keeps its original picker alias, including after a one-time folder fallback.
         let replacementID = models.first { $0.catalogID == model.id && $0.isSharedSnapshot }?.id
@@ -863,9 +848,9 @@ final class LoopState {
         for entry in retired { Task { await entry.runtime.close() } }
     }
 
-    private func startLibrary(allowEmpty: Bool = false) async throws -> (URL, String) {
+    private func startLibrary() async throws -> (URL, String) {
         syncLibrary()
-        guard allowEmpty || !library.entries.isEmpty else { throw LoopError("No local chat models are available.") }
+        guard !library.entries.isEmpty else { throw LoopError("No local chat models are available.") }
         let key = UUID().uuidString + UUID().uuidString
         let (ports, signal) = AsyncThrowingStream<Int, Error>.makeStream()
         let bridge = NativeBridge(alias: nativeAlias, token: key, port: 0, events: { _ in
@@ -898,6 +883,7 @@ final class LoopState {
     }
 
     func startInstalledModel(_ model: LocalModel) async {
+        guard shutdownTask == nil else { return }
         guard models.contains(where: { $0.id == model.id }), model.isAvailable else {
             notice = ModelPythonExample.folderHelp
             return
@@ -937,10 +923,10 @@ final class LoopState {
     }
 
     func stop() async {
-        guard !integrating, !changingOllama, !restartingChatGPT, pickerInspection == nil else { return }
+        guard phase != .stopping, !integrating, !changingOllama, !restartingChatGPT, pickerInspection == nil else { return }
+        phase = .stopping
         toolCheck?.cancel()
         _ = await toolCheck?.result
-        phase = .stopping
         processMonitor?.cancel()
         await processMonitor?.value
         generation?.cancel()
@@ -960,22 +946,18 @@ final class LoopState {
         await changeIntegration(enabled)
     }
 
-    private func changeIntegration(_ enabled: Bool, resuming: Bool = false) async {
-        guard !integrating, resuming || enabled != linked else { return }
+    private func changeIntegration(_ enabled: Bool, refreshCompanions: Bool = true) async {
+        guard !integrating, enabled != linked else { return }
         notice = nil
-        guard let executable = Self.codexExecutable() else {
-            notice = "Install ChatGPT for Mac with Codex support, then try again."
-            return
-        }
         integrating = true
-        defer {
-            linked = integration.hasSettings
-            integrating = false
-        }
+        defer { integrating = false }
         do {
             if enabled {
+                guard let executable = findCodexExecutable() else {
+                    throw LoopError("Install ChatGPT for Mac with Codex support, then try again.")
+                }
                 connectionStage = "Connecting local models to Codex…"
-                let (endpoint, apiKey) = try await startLibrary(allowEmpty: resuming)
+                let (endpoint, apiKey) = try await startLibrary()
                 libraryConnection = (endpoint, apiKey)
                 let models = library.descriptors
                 let integration = self.integration
@@ -983,48 +965,76 @@ final class LoopState {
                 let preference = defaults.object(forKey: Self.ollamaPreference) as? Bool
                 pickerListener = try await Task.detached {
                     let enabled = try preference ?? integration.ollamaStatus(executable: executable).connected
-                    if resuming {
-                        return try await integration.resumePicker(executable: executable, models: models, endpoint: endpoint,
-                                                                  apiKey: apiKey, includeOllama: enabled, llama: llama)
-                    }
                     return try await integration.connect(executable: executable, models: models,
-                                                  endpoint: endpoint, apiKey: apiKey, includeOllama: enabled, llama: llama)
+                                                         endpoint: endpoint, apiKey: apiKey, includeOllama: enabled, llama: llama)
                 }.value
                 await showCompanionRoutes(pickerListener)
                 sharedPicker = pickerListener != nil
                 llamaCatalog = sharedPicker ? llama : nil
                 if let pickerListener { managedOllamaEnabled = !(await pickerListener.routing.routes).ollamaModels.isEmpty }
+                linked = integration.hasSettings
             } else {
-                let integration = self.integration
-                try await Task.detached { try integration.disable(executable: executable) }.value
-                await pickerListener?.stop()
-                pickerListener = nil
-                await showCompanionRoutes(nil)
-                llamaCatalog = nil
-                await stopLibrary()
-                sharedPicker = false
-                if let status = try? await Task.detached(operation: { try integration.ollamaStatus(executable: executable) }).value {
-                    externalOllamaEnabled = status.connected
-                    directOllamaEndpoint = status.connected ? status.endpoint : nil
-                    ollamaDetected = status.hasConfiguration
-                    ollamaCatalog = status.pickerCatalog
-                }
+                try await disconnectCodex(refreshCompanions: refreshCompanions)
             }
         } catch {
-            if enabled { await stopLibrary() }
+            if enabled {
+                await stopLibrary()
+                linked = integration.hasSettings
+            }
             notice = error.localizedDescription
         }
     }
 
+    private func disconnectCodex(refreshCompanions: Bool) async throws {
+        let integration = self.integration
+        let executable = findCodexExecutable()
+        let ownsListener = pickerListener != nil || libraryListener != nil
+        if ownsListener, !integration.hasSettings {
+            throw LoopError("The Codex recovery record is missing. Lit Loop will keep the connection running. Open Connection Help to restore your settings from a backup.")
+        }
+        if integration.hasSettings {
+            if !ownsListener, await integration.hasActiveRecordedConnection() {
+                linked = false
+                sharedPicker = false
+                notice = "The Codex connection is already running in another copy of Lit Loop."
+                return
+            }
+            guard let executable else {
+                throw LoopError("Lit Loop needs the Codex client to restore your settings. Reinstall ChatGPT for Mac or follow the connection recovery guide.")
+            }
+            do {
+                try await Task.detached { try integration.disable(executable: executable, requireReceipt: ownsListener) }.value
+            } catch {
+                throw LoopError("Couldn’t restore Codex settings. " + error.localizedDescription)
+            }
+        }
+        // Keep the connection available until the settings write has been verified.
+        await pickerListener?.stop()
+        pickerListener = nil
+        await showCompanionRoutes(nil)
+        llamaCatalog = nil
+        await stopLibrary()
+        linked = false
+        sharedPicker = false
+        newChatProvider = nil
+        if refreshCompanions, let executable,
+           let status = try? await Task.detached(operation: { try integration.ollamaStatus(executable: executable) }).value {
+            externalOllamaEnabled = status.connected
+            directOllamaEndpoint = status.connected ? status.endpoint : nil
+            ollamaDetected = status.hasConfiguration
+            ollamaCatalog = status.pickerCatalog
+        }
+    }
+
     func refreshNewChatProvider() async {
-        guard linked, let executable = Self.codexExecutable() else { newChatProvider = nil; return }
+        guard linked, let executable = findCodexExecutable() else { newChatProvider = nil; return }
         let integration = self.integration
         let provider = try? await Task.detached { try integration.currentProvider(executable: executable) }.value
         if !Task.isCancelled && linked && connectionStage == nil { newChatProvider = provider }
     }
 
     func selectNewChatProvider(local: Bool) async {
-        guard linked, canChangeConnection, let executable = Self.codexExecutable() else { return }
+        guard linked, canChangeConnection, let executable = findCodexExecutable() else { return }
         connectionStage = "Switching provider…"
         integrating = true
         defer { integrating = false; connectionStage = nil }
@@ -1046,6 +1056,7 @@ final class LoopState {
     var canDiagnoseSelection: Bool { (selectedModel?.kind.supportsChat ?? true) && diagnosticRuntime != nil }
 
     func test(_ prompt: String) async throws -> String {
+        guard shutdownTask == nil else { throw CancellationError() }
         guard let runtime = diagnosticRuntime else { throw LoopError("Start a model or connect it to Codex first.") }
         guard generation == nil else { throw LoopError("A response is already in progress.") }
         let task = Task { try await runtime.respond(prompt) }
@@ -1156,34 +1167,46 @@ final class LoopState {
         try await client.checkResponses(port: port, alias: alias)
         toolCheckStage = "Checking tool calls…"
         try await client.checkToolRoundTrip(port: port, alias: alias)
-        guard let executable = Self.codexExecutable() else { throw LoopError("Install ChatGPT with Codex to finish the check.") }
+        guard let executable = findCodexExecutable() else { throw LoopError("Install ChatGPT with Codex to finish the check.") }
         toolCheckStage = "Testing a Codex chat…"
         try await CodexIntegration.verifyChat(executable: executable, alias: alias, context: runtime.context,
                                               endpoint: connection.endpoint, key: connection.key)
     }
 
     func prepareToQuit() async -> Bool {
-        guard !changingClaude, connectionStage == nil, !integrating, !changingOllama, !restartingChatGPT else {
-            notice = "Wait for the current operation to finish before quitting."
-            return false
+        if let shutdownTask { return await shutdownTask.value }
+        let task = Task { await finishShutdown() }
+        shutdownTask = task
+        let ready = await task.value
+        if !ready { shutdownTask = nil }
+        return ready
+    }
+
+    private func finishShutdown() async -> Bool {
+        // An in-flight connection or picker refresh can still write settings.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while connectionOperationInProgress {
+            guard ContinuousClock.now < deadline else {
+                notice = "Finish the current connection operation, then quit Lit Loop again."
+                return false
+            }
+            try? await Task.sleep(for: .milliseconds(50))
         }
-        connectionStage = "Closing Lit Loop…"
-        defer { connectionStage = nil }
-        await pickerInspection?.value
-        cancelDownload()
-        await downloadTask?.value
-        if linked && sharedPicker && integration.recordedLibrary {
-            await pickerListener?.stop()
-            pickerListener = nil
-            await stopLibrary()
-        } else if linked {
-            await changeIntegration(false)
+        toolCheck?.cancel()
+        _ = await toolCheck?.result
+        if linked {
+            await changeIntegration(false, refreshCompanions: false)
             guard !linked else { return false }
         }
         catalogMonitor?.cancel()
+        networkMonitor?.cancel()
+        cancelDownload()
+        await catalogMonitor?.value
+        await networkMonitor?.value
+        await downloadTask?.value
         await disconnectClaude()
         await stop()
-        while phase == .stopping { try? await Task.sleep(for: .milliseconds(100)) }
+        while phase == .stopping { try? await Task.sleep(for: .milliseconds(50)) }
         return true
     }
 
@@ -1260,7 +1283,7 @@ extension LoopState {
         restartingChatGPT = true
         let accepted = confirm(action)
         restartingChatGPT = false
-        guard accepted else { return }
+        guard accepted, shutdownTask == nil else { return }
 
         switch change {
         case .ollama(let enabled):
@@ -1275,6 +1298,7 @@ extension LoopState {
             guard newChatProvider == (local ? CodexIntegration.provider : "openai") else { return }
         case .stopModel: return
         }
+        guard shutdownTask == nil else { return }
         restartingChatGPT = true
         defer { restartingChatGPT = false }
         do { try await restart() }

@@ -51,23 +51,8 @@ struct SharedPickerRouter: Sendable {
         }
     }
 
-    func start(resuming endpoint: URL? = nil) async throws -> Listener {
-        let prefix: String
-        let port: Int
-        if let endpoint {
-            let components = endpoint.pathComponents
-            guard let savedPort = endpoint.port, (1024...65535).contains(savedPort),
-                  components.count == 3, components[2] == "v1",
-                  let token = UUID(uuidString: components[1]),
-                  endpoint.absoluteString == "http://127.0.0.1:\(savedPort)/\(token.uuidString.lowercased())/v1" else {
-                throw LoopError("Lit Loop’s saved Codex address is invalid. Disconnect and reconnect to create a new address.")
-            }
-            prefix = endpoint.path
-            port = savedPort
-        } else {
-            prefix = "/" + UUID().uuidString.lowercased() + "/v1"
-            port = 0
-        }
+    func start() async throws -> Listener {
+        let prefix = "/" + UUID().uuidString.lowercased() + "/v1"
         let (ports, ready) = AsyncThrowingStream<Int, Error>.makeStream()
         let task = Task {
             let client = HTTPClient(eventLoopGroupProvider: .singleton, configuration: .init(redirectConfiguration: .disallow))
@@ -77,7 +62,7 @@ struct SharedPickerRouter: Sendable {
                     try await forward(req, client: client, prefix: prefix)
                 }
             }
-            let app = Application(router: router, configuration: .init(address: .hostname("127.0.0.1", port: port))) { channel in
+            let app = Application(router: router, configuration: .init(address: .hostname("127.0.0.1", port: 0))) { channel in
                 if let port = channel.localAddress?.port { ready.yield(port) }
                 ready.finish()
             }

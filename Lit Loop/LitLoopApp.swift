@@ -149,18 +149,54 @@ final class LoopAppDelegate: NSObject, NSApplicationDelegate {
         guard !testHost else { return .terminateNow }
         guard !isPreparing else { return .terminateLater }
         isPreparing = true
+        if state.hasCodexConnectionToRestore && !confirmCodexDisconnect(sender) {
+            isPreparing = false
+            return .terminateCancel
+        }
         Task {
             let ready = await state.prepareToQuit()
+            let failure = ready ? nil : state.notice
+            if !ready { state.notice = nil }
             isPreparing = false
             sender.reply(toApplicationShouldTerminate: ready)
-            if !ready {
-                let alert = NSAlert()
-                alert.messageText = "Lit Loop is still open"
-                alert.informativeText = "Finish the current operation or turn off the Codex connection, then quit again."
-                NSApp.activate()
-                alert.runModal()
-            }
+            if !ready { showQuitFailure(failure, application: sender) }
         }
         return .terminateLater
+    }
+
+    static func quitConfirmationAlert() -> NSAlert {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Disconnect ChatGPT and quit Lit Loop?"
+        alert.informativeText = """
+            Lit Loop will restore your previous Codex settings. A running task may stop. If ChatGPT or the Codex CLI is open, restart it to load the restored settings.
+
+            To use local models again, reopen Lit Loop, choose Apps → ChatGPT → Connect, then start a new Codex chat.
+            """
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        let quit = alert.addButton(withTitle: "Disconnect and Quit")
+        quit.hasDestructiveAction = true
+        quit.keyEquivalent = ""
+        return alert
+    }
+
+    private func confirmCodexDisconnect(_ application: NSApplication) -> Bool {
+        application.activate()
+        return Self.quitConfirmationAlert().runModal() == .alertSecondButtonReturn
+    }
+
+    private func showQuitFailure(_ detail: String?, application: NSApplication) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Lit Loop is still open"
+        alert.informativeText = detail ?? "Finish the current operation and try quitting again."
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Connection Help")
+        application.activate()
+        if alert.runModal() == .alertSecondButtonReturn {
+            navigation.section = .apps
+            showMainWindow?()
+            navigation.showConnectionHelp()
+        }
     }
 }

@@ -65,6 +65,8 @@ In **Apps**, choose **Connect** next to **ChatGPT** to publish available Apple I
 
 The shared picker follows updates to the source model catalogs and the Codex client. Disconnecting restores the settings Lit Loop still owns and preserves intervening user edits. A fresh offline Codex profile without a cached native catalog can use the separate local provider.
 
+Quitting Lit Loop also disconnects ChatGPT and restores its previous Codex settings. If ChatGPT or the Codex CLI was open, restart it to pick up the restored settings. To use local models again, reopen Lit Loop and choose **Apps → ChatGPT → Connect**.
+
 Open **Llama App** from Apps to manage GGUF models, or **Ollama** to manage Ollama models. The Ollama switch in Apps reflects Ollama’s ChatGPT setting when configured. When Lit Loop manages the shared picker, use that switch to include or remove Ollama models.
 
 In **Apps → Companion apps**, the Ollama and llama.cpp switches appear while their respective Mac apps are running. Connect the shared Codex picker to use them. The Ollama switch publishes the models chosen in Ollama’s ChatGPT settings. The llama.cpp switch publishes the text-generating models from Llama App’s local server, including unloaded models. Their picker names end in **· llama.cpp**. Llama App handles loading when a request arrives. Companion switches are managed in **Apps**. The menu bar switch controls the Codex connection.
