@@ -36,6 +36,7 @@
 		78DFEAE258EFA7AC25A482E8 /* AsyncHTTPClient in Frameworks */ = {isa = PBXBuildFile; productRef = 8D6F7D633293AD99030B046D /* AsyncHTTPClient */; };
 		78ED6E952E5A2B51F39DF211 /* HuggingFaceModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDD73E3BFBFAE8BB6DA18B53 /* HuggingFaceModel.swift */; };
 		7A5AF8DB89A7EEBE2222EB10 /* MLXVLM in Frameworks */ = {isa = PBXBuildFile; productRef = F8D101350ADBF727A81129C1 /* MLXVLM */; };
+		802EC3E949DF3820446F4A65 /* BackgroundPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAE0499C566AF95F4DA8ADB7 /* BackgroundPicker.swift */; };
 		8C9ADA15D54F3FE3D16ACC2B /* MenuBarController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F178A76E4D6BD6AD2961B937 /* MenuBarController.swift */; };
 		8D08538AE1995DAA5E7907F3 /* zstd-license.txt in Resources */ = {isa = PBXBuildFile; fileRef = E7DDE9F3180A36C195B814D1 /* zstd-license.txt */; };
 		9057DDDF4851F99B49C2E98A /* SharedPickerRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7AF7226DC5594A4E4AFA341E /* SharedPickerRouter.swift */; };
@@ -110,6 +111,7 @@
 		B5FC7EAB36B499D940D990AD /* swift-transformers */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "swift-transformers"; path = "Dependencies/swift-transformers"; sourceTree = SOURCE_ROOT; };
 		C0CD7F4DEEC93C41D6B5AAC7 /* ModelPythonExample.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelPythonExample.swift; sourceTree = "<group>"; };
 		CAAB33C85CB77775B432209E /* LitLoopApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LitLoopApp.swift; sourceTree = "<group>"; };
+		CAE0499C566AF95F4DA8ADB7 /* BackgroundPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundPicker.swift; sourceTree = "<group>"; };
 		CCF95EC7B262AFB5BB36183D /* Lit Loop Tests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "Lit Loop Tests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 		CF686BCDA8C2E0A606935666 /* LocalResponsesClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalResponsesClient.swift; sourceTree = "<group>"; };
 		D23DC42E6616861F15584D0F /* AudioUpload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUpload.swift; sourceTree = "<group>"; };
@@ -208,6 +210,7 @@
 				FAF98D636351CE5E1D0F56DB /* ArtifactDownload.swift */,
 				DB85DAD0B75EC4A85D532D59 /* Assets.xcassets */,
 				D23DC42E6616861F15584D0F /* AudioUpload.swift */,
+				CAE0499C566AF95F4DA8ADB7 /* BackgroundPicker.swift */,
 				B35A38CB61B62E6163984B21 /* ClaudeGateway.swift */,
 				53D3F8292BFD329C629ED21A /* CodexIntegration.swift */,
 				3ACE55C0D0CEB7DB000BDA71 /* CompanionApps.swift */,
@@ -286,6 +289,7 @@
 				C69208AF62751A4B6A07891A /* Sources */,
 				0654AA25BA42E3773CBE1282 /* Resources */,
 				169326F613F25C4DE1C97057 /* Frameworks */,
+				99F87C8C0EB0ADF61D0C2BFB /* Embed Codex picker launch agent */,
 				0349075D8E48A39A131DF45D /* Embed isolated speech runtime */,
 			);
 			buildRules = (
@@ -391,6 +395,26 @@
 			shellPath = /bin/sh;
 			shellScript = "/bin/sh \"$SRCROOT/Support/embed-transcriber.sh\"";
 		};
+		99F87C8C0EB0ADF61D0C2BFB /* Embed Codex picker launch agent */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/Support/studio.litsquare.LitLocalLoop.codex-picker.plist",
+			);
+			name = "Embed Codex picker launch agent";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Library/LaunchAgents/studio.litsquare.LitLocalLoop.codex-picker.plist",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\nmkdir -p \"$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Library/LaunchAgents\"\n/usr/bin/install -m 644 \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\"\n";
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -415,6 +439,7 @@
 				E4F6B516E9499AC76367C03D /* AppleSpeech.swift in Sources */,
 				AAD46C455284078320DD9F03 /* ArtifactDownload.swift in Sources */,
 				24F6BAF1066F22989C76C704 /* AudioUpload.swift in Sources */,
+				802EC3E949DF3820446F4A65 /* BackgroundPicker.swift in Sources */,
 				AA8F1ED71CE57A75C4608346 /* ClaudeGateway.swift in Sources */,
 				DCF176030DC083B023D10172 /* CodexIntegration.swift in Sources */,
 				36B98DED75085A385419CECB /* CompanionApps.swift in Sources */,
@@ -464,7 +489,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 38;
+				CURRENT_PROJECT_VERSION = 39;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = NO;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -543,7 +568,7 @@
 				CODE_SIGN_IDENTITY = "Developer ID Application";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 38;
+				CURRENT_PROJECT_VERSION = 39;
 				DEVELOPMENT_TEAM = N9U29A4T8J;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -568,7 +593,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 38;
+				CURRENT_PROJECT_VERSION = 39;
 				DEVELOPMENT_TEAM = N9U29A4T8J;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;

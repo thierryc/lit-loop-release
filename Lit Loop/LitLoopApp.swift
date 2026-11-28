@@ -55,6 +55,28 @@ final class WindowNavigation {
 }
 
 @main
+enum LitLoopEntry {
+    @MainActor
+    static func main() {
+        let arguments = CommandLine.arguments.dropFirst()
+        guard arguments.first == BackgroundPicker.launchArgument else {
+            LitLoopApp.main()
+            return
+        }
+        let support = arguments.dropFirst().first.map { URL(filePath: $0, directoryHint: .isDirectory) } ?? LoopPaths.support
+        Task.detached {
+            do {
+                try await BackgroundPicker.run(support: support)
+                exit(EXIT_SUCCESS)
+            } catch {
+                FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+                exit(EXIT_FAILURE)
+            }
+        }
+        dispatchMain()
+    }
+}
+
 struct LitLoopApp: App {
     @NSApplicationDelegateAdaptor(LoopAppDelegate.self) private var delegate
     @Environment(\.openWindow) private var openWindow
@@ -85,7 +107,7 @@ struct LitLoopApp: App {
 
 @MainActor
 final class LoopAppDelegate: NSObject, NSApplicationDelegate {
-    let state = LoopState()
+    let state = LoopState(integration: .init(backgroundPickerService: .launchAgent))
     let navigation = WindowNavigation()
     var showMainWindow: (() -> Void)?
     private var menuBar: MenuBarController?
@@ -149,7 +171,7 @@ final class LoopAppDelegate: NSObject, NSApplicationDelegate {
         guard !testHost else { return .terminateNow }
         guard !isPreparing else { return .terminateLater }
         isPreparing = true
-        if state.hasCodexConnectionToRestore && !confirmCodexDisconnect(sender) {
+        if state.hasCodexConnectionToRestore && !confirmQuit(sender) {
             isPreparing = false
             return .terminateCancel
         }
@@ -164,25 +186,31 @@ final class LoopAppDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
-    static func quitConfirmationAlert() -> NSAlert {
+    static func quitConfirmationAlert(keepPicker: Bool = false) -> NSAlert {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Disconnect ChatGPT and quit Lit Loop?"
-        alert.informativeText = """
-            Lit Loop will restore your previous Codex settings. A running task may stop. If ChatGPT or the Codex CLI is open, restart it to load the restored settings.
+        alert.messageText = keepPicker ? "Quit Lit Loop?" : "Disconnect ChatGPT and quit Lit Loop?"
+        if keepPicker {
+            alert.informativeText = """
+            ChatGPT will stay open and keep its model list. Work using local models may stop. Reopen Lit Loop to use those models again.
+            """
+        } else {
+            alert.informativeText = """
+            Lit Loop will restore your previous Codex settings and leave ChatGPT open. A task using a local model may stop.
 
             To use local models again, reopen Lit Loop, choose Apps → ChatGPT → Connect, then start a new Codex chat.
             """
+        }
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
-        let quit = alert.addButton(withTitle: "Disconnect and Quit")
+        let quit = alert.addButton(withTitle: keepPicker ? "Quit Lit Loop" : "Disconnect and Quit")
         quit.hasDestructiveAction = true
         quit.keyEquivalent = ""
         return alert
     }
 
-    private func confirmCodexDisconnect(_ application: NSApplication) -> Bool {
+    private func confirmQuit(_ application: NSApplication) -> Bool {
         application.activate()
-        return Self.quitConfirmationAlert().runModal() == .alertSecondButtonReturn
+        return Self.quitConfirmationAlert(keepPicker: state.keepsCodexPickerOnQuit).runModal() == .alertSecondButtonReturn
     }
 
     private func showQuitFailure(_ detail: String?, application: NSApplication) {

@@ -44,7 +44,7 @@ final class LoopState {
     private(set) var pickerOllamaModels: [String] = []
     private(set) var pickerLlamaModels: [String] = []
 
-    private func showCompanionRoutes(_ listener: SharedPickerRouter.Listener?) async {
+    private func showCompanionRoutes(_ listener: CodexPickerConnection?) async {
         let routes = await listener?.routing.routes
         pickerOllamaModels = routes?.ollamaModels.sorted() ?? []
         pickerLlamaModels = routes?.llama?.models.map(\.name) ?? []
@@ -85,6 +85,7 @@ final class LoopState {
         shutdownTask == nil && toolCheckStage == nil && !connectionOperationInProgress && downloadingID == nil && phase != .starting && phase != .stopping
     }
     var hasCodexConnectionToRestore: Bool { linked || integrating }
+    var keepsCodexPickerOnQuit: Bool { linked && integration.usesBackgroundPicker }
     static let systemID = UUID(uuidString: "FB8CB70C-D06D-472E-A547-4C198D7F8E90")!
     @ObservationIgnored private var bridgeTask: Task<Void, Never>?
     private var bridgeKey = ""
@@ -243,7 +244,7 @@ final class LoopState {
     private(set) var selectedID: UUID?
     private(set) var phase: Phase = .stopped
     private(set) var integrating = false
-    @ObservationIgnored private var pickerListener: SharedPickerRouter.Listener?
+    @ObservationIgnored private var pickerListener: CodexPickerConnection?
     private(set) var sharedPicker = false
     private(set) var newChatProvider: String?
     private(set) var linked = false
@@ -347,10 +348,20 @@ final class LoopState {
             }
         }
         catalogMonitor = Task { [weak self] in
-            // A leftover receipt is for restoring settings, never for reconnecting automatically.
             if let self, self.shutdownTask == nil, self.linked, self.libraryListener == nil {
-                self.connectionStage = "Recovering Codex settings…"
-                await self.changeIntegration(false, refreshCompanions: false)
+                if self.integration.usesBackgroundPicker {
+                    self.connectionStage = "Restoring access to local models…"
+                    await self.changeIntegration(true, resumingBackground: true)
+                    if self.pickerListener == nil, !self.integration.backgroundHasOtherModelServer,
+                       !(await self.integration.hasActiveRecordedConnection()) {
+                        let resumeFailure = self.notice
+                        await self.changeIntegration(false, refreshCompanions: false)
+                        self.notice = self.notice ?? resumeFailure
+                    }
+                } else {
+                    self.connectionStage = "Recovering Codex settings…"
+                    await self.changeIntegration(false, refreshCompanions: false)
+                }
                 self.connectionStage = nil
             }
             var previous: [URL: Date]?
@@ -946,8 +957,8 @@ final class LoopState {
         await changeIntegration(enabled)
     }
 
-    private func changeIntegration(_ enabled: Bool, refreshCompanions: Bool = true) async {
-        guard !integrating, enabled != linked else { return }
+    private func changeIntegration(_ enabled: Bool, refreshCompanions: Bool = true, resumingBackground: Bool = false) async {
+        guard !integrating, enabled != linked || resumingBackground else { return }
         notice = nil
         integrating = true
         defer { integrating = false }
@@ -965,6 +976,11 @@ final class LoopState {
                 let preference = defaults.object(forKey: Self.ollamaPreference) as? Bool
                 pickerListener = try await Task.detached {
                     let enabled = try preference ?? integration.ollamaStatus(executable: executable).connected
+                    if resumingBackground {
+                        return try await integration.resumeBackgroundPicker(executable: executable, models: models,
+                                                                             runtime: .init(endpoint: endpoint, key: apiKey),
+                                                                             includeOllama: enabled, llama: llama)
+                    }
                     return try await integration.connect(executable: executable, models: models,
                                                          endpoint: endpoint, apiKey: apiKey, includeOllama: enabled, llama: llama)
                 }.value
@@ -989,11 +1005,16 @@ final class LoopState {
         let integration = self.integration
         let executable = findCodexExecutable()
         let ownsListener = pickerListener != nil || libraryListener != nil
+        let wasBackground = integration.usesBackgroundPicker
         if ownsListener, !integration.hasSettings {
             throw LoopError("The Codex recovery record is missing. Lit Loop will keep the connection running. Open Connection Help to restore your settings from a backup.")
         }
         if integration.hasSettings {
-            if !ownsListener, await integration.hasActiveRecordedConnection() {
+            let anotherCopyIsServing: Bool
+            if ownsListener { anotherCopyIsServing = false }
+            else if wasBackground { anotherCopyIsServing = integration.backgroundHasOtherModelServer }
+            else { anotherCopyIsServing = await integration.hasActiveRecordedConnection() }
+            if anotherCopyIsServing {
                 linked = false
                 sharedPicker = false
                 notice = "The Codex connection is already running in another copy of Lit Loop."
@@ -1009,7 +1030,12 @@ final class LoopState {
             }
         }
         // Keep the connection available until the settings write has been verified.
-        await pickerListener?.stop()
+        do {
+            if wasBackground { try await integration.stopBackgroundPicker() }
+            else { try await pickerListener?.stop() }
+        } catch {
+            notice = "Codex settings were restored. Couldn’t remove the background router: " + error.localizedDescription
+        }
         pickerListener = nil
         await showCompanionRoutes(nil)
         llamaCatalog = nil
@@ -1194,7 +1220,17 @@ final class LoopState {
         }
         toolCheck?.cancel()
         _ = await toolCheck?.result
-        if linked {
+        if keepsCodexPickerOnQuit {
+            do {
+                if let pickerListener {
+                    try pickerListener.background?.pause(at: pickerListener.endpoint)
+                }
+            } catch {
+                notice = "Couldn’t pause the Codex connection. " + error.localizedDescription
+                return false
+            }
+            await stopLibrary()
+        } else if linked {
             await changeIntegration(false, refreshCompanions: false)
             guard !linked else { return false }
         }

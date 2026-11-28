@@ -221,11 +221,16 @@ final class LocalModelTests: XCTestCase {
         let alert = LoopAppDelegate.quitConfirmationAlert()
         XCTAssertEqual(alert.messageText, "Disconnect ChatGPT and quit Lit Loop?")
         XCTAssertTrue(alert.informativeText.contains("Apps → ChatGPT → Connect"))
-        XCTAssertTrue(alert.informativeText.contains("restart it to load the restored settings"))
+        XCTAssertTrue(alert.informativeText.contains("leave ChatGPT open"))
         XCTAssertEqual(alert.buttons.map(\.title), ["Cancel", "Disconnect and Quit"])
         XCTAssertEqual(alert.buttons.first?.keyEquivalent, "\u{1b}")
         XCTAssertEqual(alert.buttons.last?.keyEquivalent, "")
         XCTAssertTrue(alert.buttons.last?.hasDestructiveAction == true)
+
+        let shared = LoopAppDelegate.quitConfirmationAlert(keepPicker: true)
+        XCTAssertEqual(shared.buttons.map(\.title), ["Cancel", "Quit Lit Loop"])
+        XCTAssertTrue(shared.informativeText.contains("ChatGPT will stay open and keep its model list"))
+        XCTAssertTrue(shared.informativeText.contains("Reopen Lit Loop"))
     }
 
     func testRegularApplication() {
@@ -443,7 +448,7 @@ final class LocalModelTests: XCTestCase {
         XCTAssertEqual(llama.models.first?.context, 8192)
         let started = try await integration.connect(executable: exe, models: [.init(alias: "lit-loop-test", name: "Apple Intelligence", context: 4096)], endpoint: URL(string: host + "/v1")!, apiKey: "fixture-apple", includeOllama: true, llama: llama)
         let listener = try XCTUnwrap(started)
-        defer { listener.task.cancel() }
+        defer { listener.cancelForegroundListener() }
         let rpc = try CodexRPC(executable: exe, home: root)
         defer { rpc.close() }
         let sharedStatus = try integration.ollamaStatus(executable: exe)
@@ -491,7 +496,7 @@ final class LocalModelTests: XCTestCase {
         // An intervening edit to a managed key takes precedence on removal.
         try refreshed.write(["openai_base_url": "http://localhost:29100/custom", "model": "new-cloud"], using: refreshed.userConfig())
         try integration.disable(executable: exe)
-        await listener.stop()
+        try await listener.stop()
         let restored = try rpc.userConfig()
         XCTAssertEqual(restored.value(at: "openai_base_url") as? String, "http://localhost:29100/custom")
         XCTAssertEqual(restored.value(at: "model_catalog_json") as? String, catalog.path)
@@ -567,7 +572,7 @@ final class LocalModelTests: XCTestCase {
         let started = try await integration.connect(executable: exe, models: [.init(alias: "lit-loop-test", name: "Local", context: 4096)],
                                                     endpoint: URL(string: "http://127.0.0.1:29199/v1")!, apiKey: "local")
         let listener = try XCTUnwrap(started)
-        defer { listener.task.cancel() }
+        defer { listener.cancelForegroundListener() }
         let routes = await listener.routing.routes
         XCTAssertEqual(routes.upstream(for: "gpt-fixture")?.absoluteString, "https://api.openai.com/v1")
         XCTAssertNil(routes.upstream(for: "gpt-oss:20b"))
@@ -609,7 +614,7 @@ final class LocalModelTests: XCTestCase {
                                                       endpoint: LocalResponsesClient.endpoint(port: 18080), apiKey: "fixture")
         let listener = try XCTUnwrap(connection)
         // Simulate losing the process after persisting its configuration, without running Disconnect.
-        await listener.stop()
+        try await listener.stop()
         XCTAssertTrue(integration.hasSettings)
         XCTAssertFalse(integration.recordedListenerIsRunning)
         var unrelatedServer: Task<Void, Never>?
@@ -668,6 +673,52 @@ final class LocalModelTests: XCTestCase {
 
     func testQuitRestoresSharedPickerWhileRequestIsActive() async throws {
         try await exerciseSharedPickerShutdown(.activeRequest)
+    }
+
+    func testQuitKeepsBackgroundPickerAndReopeningResumesAtSameAddress() async throws {
+        try await exerciseSharedPickerShutdown(.background)
+    }
+
+    func testBackgroundRouterKeepsCloudRequestsWorkingWhenLocalModelsArePaused() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let executable = try XCTUnwrap(Bundle.main.executableURL)
+        let worker = PickerWorker(executable: executable, support: root)
+        let picker = BackgroundPicker(support: root, service: worker.service)
+        let router = Router()
+        router.post("v1/responses") { request, _ in
+            Response(status: .ok, body: .init(byteBuffer: .init(string: request.headers[.authorization] ?? "")))
+        }
+        let (ports, ready) = AsyncThrowingStream<Int, Error>.makeStream()
+        let upstream = Application(router: router, configuration: .init(address: .hostname("127.0.0.1", port: 0))) { channel in
+            if let port = channel.localAddress?.port { ready.yield(port) }
+            ready.finish()
+        }
+        let task = Task {
+            do { try await upstream.run() } catch { ready.finish(throwing: error) }
+            ready.finish()
+        }
+        defer { task.cancel() }
+        var iterator = ports.makeAsyncIterator()
+        let availablePort = try await iterator.next()
+        let endpoint = LocalResponsesClient.endpoint(port: try XCTUnwrap(availablePort))
+        let runtime = SharedPickerRouter.Runtime(endpoint: endpoint, key: "local-key")
+        let routes = SharedPickerRouter.Routes(openAI: endpoint, openAIModels: ["gpt-fixture"], ollama: nil,
+                                              ollamaModels: [], localModels: ["lit-loop-test"])
+        addTeardownBlock { try await worker.stop() }
+        let connection = try await picker.start(routes: routes, runtime: runtime)
+        let local = try await pickerResponse(at: connection.endpoint, model: "lit-loop-test")
+        XCTAssertEqual(local.status, 200)
+        XCTAssertEqual(local.body, "Bearer local-key")
+
+        try picker.pause(at: connection.endpoint)
+        let cloud = try await pickerResponse(at: connection.endpoint, model: "gpt-fixture")
+        XCTAssertEqual(cloud.status, 200)
+        XCTAssertEqual(cloud.body, "Bearer fixture-client")
+        let paused = try await pickerResponse(at: connection.endpoint, model: "lit-loop-test")
+        XCTAssertEqual(paused.status, 503)
+        XCTAssertTrue(paused.body.contains("Open Lit Loop to use this local model."))
+        try await connection.stop()
     }
 
     func testRestoreRereadsCodexConfigAfterVersionConflict() throws {
@@ -742,7 +793,7 @@ final class LocalModelTests: XCTestCase {
     }
 
     private enum SharedPickerShutdownCase {
-        case normal, corruptReceipt, activeRequest
+        case normal, corruptReceipt, activeRequest, background
     }
 
     private func exerciseSharedPickerShutdown(_ scenario: SharedPickerShutdownCase) async throws {
@@ -780,7 +831,10 @@ final class LocalModelTests: XCTestCase {
             ollama["priority"] = 2
             try JSONSerialization.data(withJSONObject: ["models": [cloud, ollama]]).write(to: catalog, options: .atomic)
         }
-        let integration = CodexIntegration(support: support, codexHome: root)
+        let worker = PickerWorker(executable: try XCTUnwrap(Bundle.main.executableURL), support: support)
+        addTeardownBlock { try await worker.stop() }
+        let integration = CodexIntegration(support: support, codexHome: root,
+                                           backgroundPickerService: scenario == .background ? worker.service : nil)
         let models = root.appending(path: "models")
         let state = LoopState(defaults: defaults, integration: integration, defaultModelDirectory: models,
                               findCodexExecutable: { exe })
@@ -803,6 +857,13 @@ final class LocalModelTests: XCTestCase {
         XCTAssertEqual(connectedStatus, 426)
         let hasActivePicker = await integration.hasActiveRecordedConnection()
         XCTAssertTrue(hasActivePicker)
+
+        if scenario == .background {
+            try await verifyBackgroundQuit(state, defaults: defaults, integration: integration, executable: exe, home: root,
+                                           models: models, address: firstListener, originalEndpoint: originalEndpoint,
+                                           originalIDs: originalIDs)
+            return
+        }
 
         if scenario == .corruptReceipt {
             let goodReceipt = try Data(contentsOf: receipt)
@@ -890,6 +951,99 @@ final class LocalModelTests: XCTestCase {
         let relaunchedReady = await relaunched.prepareToQuit()
         XCTAssertTrue(relaunchedReady, relaunched.notice ?? "")
         XCTAssertEqual(try sharedPickerAddress(executable: exe, home: root).absoluteString, originalEndpoint)
+    }
+
+    private func verifyBackgroundQuit(_ state: LoopState, defaults: UserDefaults, integration: CodexIntegration,
+                                      executable: URL, home: URL, models: URL, address: URL, originalEndpoint: String,
+                                      originalIDs: [String]) async throws {
+        let client = try CodexRPC(executable: executable, home: home)
+        defer { client.close() }
+        let modelIDs = try client.modelIDs()
+        let localID = try XCTUnwrap(modelIDs.first { $0.hasPrefix("lit-loop-") })
+        XCTAssertTrue(state.keepsCodexPickerOnQuit)
+        let ready = await state.prepareToQuit()
+        XCTAssertTrue(ready, state.notice ?? "")
+        XCTAssertTrue(integration.hasSettings)
+        XCTAssertEqual(try sharedPickerAddress(executable: executable, home: home), address)
+        let fresh = try CodexRPC(executable: executable, home: home)
+        defer { fresh.close() }
+        XCTAssertEqual(try fresh.modelIDs(), modelIDs)
+        let paused = try await pickerResponse(at: address, model: localID)
+        XCTAssertEqual(paused.status, 503)
+        XCTAssertTrue(paused.body.contains("lit_loop_closed"))
+
+        let reopened = LoopState(defaults: defaults, integration: integration, defaultModelDirectory: models,
+                                 findCodexExecutable: { executable })
+        addTeardownBlock { @MainActor in _ = await reopened.prepareToQuit() }
+        reopened.startCatalogMonitor()
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !reopened.managesCompanionModels && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(reopened.managesCompanionModels, reopened.notice ?? "")
+        while !reopened.canChangeConnection && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(try sharedPickerAddress(executable: executable, home: home), address)
+        // Availability is observable without loading the fixture model's placeholder weights.
+        let attached = try await pickerResponse(at: address, model: localID, path: "unsupported")
+        XCTAssertEqual(attached.status, 501)
+
+        await reopened.setCodexConnection(false)
+        XCTAssertFalse(integration.hasSettings, reopened.notice ?? "")
+        XCTAssertEqual(try sharedPickerAddress(executable: executable, home: home).absoluteString, originalEndpoint)
+        let restored = try CodexRPC(executable: executable, home: home)
+        defer { restored.close() }
+        XCTAssertEqual(try restored.modelIDs(), originalIDs)
+        XCTAssertNoThrow(try LoopbackPort.check(try XCTUnwrap(address.port)))
+    }
+
+    private func pickerResponse(at address: URL, model: String, path: String = "responses") async throws -> (status: Int, body: String) {
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        var request = URLRequest(url: address.appending(path: path), timeoutInterval: 5)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer fixture-client", forHTTPHeaderField: "Authorization")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["model": model])
+        let (data, response) = try await session.data(for: request)
+        return (try XCTUnwrap(response as? HTTPURLResponse).statusCode, String(decoding: data, as: UTF8.self))
+    }
+
+    private actor PickerWorker {
+        let executable: URL
+        let support: URL
+        private var process: Process?
+
+        init(executable: URL, support: URL) {
+            self.executable = executable
+            self.support = support
+        }
+
+        nonisolated var service: BackgroundPicker.Service {
+            .init(start: { try await self.start() }, stop: { try await self.stop() })
+        }
+
+        private func start() throws {
+            let child = Process()
+            child.executableURL = executable
+            child.arguments = [BackgroundPicker.launchArgument, support.path]
+            child.standardOutput = FileHandle.nullDevice
+            try child.run()
+            process = child
+        }
+
+        func stop() async throws {
+            guard let process else { return }
+            let deadline = ContinuousClock.now + .seconds(4)
+            while process.isRunning && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            if process.isRunning {
+                process.terminate()
+                throw LoopError("The test router did not stop after its settings were removed.")
+            }
+        }
     }
 
     private func suspendedPickerUpstream() async throws -> (port: Int, task: Task<Void, Never>, requests: AsyncStream<Void>, signal: AsyncStream<Void>.Continuation) {
@@ -1010,20 +1164,22 @@ final class LocalModelTests: XCTestCase {
         XCTAssertThrowsError(try SharedPickerRouter.decodeZstd(.init(bytes: frame.dropLast()), limit: 100))
     }
 
-    func testSignedInGPTThroughStandaloneRouter() async throws {
+    func testSignedInGPTThroughBackgroundRouterWithLocalRuntimePaused() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let id = env["LIT_LOOP_LIVE_GPT"], let path = env["LIT_LOOP_CODEX_CLIENT"] else { throw XCTSkip("Opt-in signed-in GPT chat") }
         let exe = URL(fileURLWithPath: path)
         let rpc = try CodexRPC(executable: exe, home: nil)
         defer { rpc.close() }
         let destination = try rpc.nativeOpenAIEndpoint(config: rpc.userConfig())
-        let router = SharedPickerRouter(runtime: URL(string: "http://127.0.0.1:29199/v1")!, runtimeKey: "local",
-                                        routes: .init(openAI: destination, openAIModels: [id], ollama: nil, ollamaModels: []))
-        let listener = try await router.start()
-        defer { listener.task.cancel() }
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
+        let worker = PickerWorker(executable: try XCTUnwrap(Bundle.main.executableURL), support: root)
+        let picker = BackgroundPicker(support: root, service: worker.service)
+        addTeardownBlock { try await worker.stop() }
+        let listener = try await picker.start(routes: .init(openAI: destination, openAIModels: [id], ollama: nil, ollamaModels: []),
+                                              runtime: .init(endpoint: LocalResponsesClient.endpoint(port: 29199), key: "fixture"))
+        try picker.pause(at: listener.endpoint)
         let answer = root.appending(path: "answer.txt")
         let args = ["exec", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check", "--sandbox", "read-only",
                     "-C", root.path, "-m", id, "-c", "openai_base_url=\"\(listener.endpoint.absoluteString)\"",
@@ -1033,6 +1189,7 @@ final class LocalModelTests: XCTestCase {
         }.value
         XCTAssertEqual(status, 0)
         XCTAssertTrue((try? String(contentsOf: answer, encoding: .utf8))?.uppercased().contains("PONG") == true)
+        try await listener.stop()
     }
 
     func testLiveSharedPickerWithAppleAndOllama() async throws {
@@ -1070,7 +1227,7 @@ final class LocalModelTests: XCTestCase {
         let started = try await integration.connect(executable: exe, models: [.init(alias: alias, name: "Apple Intelligence", context: native.context)],
                                                     endpoint: LocalResponsesClient.endpoint(port: port), apiKey: key, includeOllama: true)
         let listener = try XCTUnwrap(started)
-        defer { listener.task.cancel() }
+        defer { listener.cancelForegroundListener() }
         let remote = try CodexRPC(executable: exe, home: root)
         defer { remote.close() }
         let ids = try remote.modelIDs()
@@ -1091,7 +1248,7 @@ final class LocalModelTests: XCTestCase {
             XCTAssertGreaterThan(appleRequests, 0, "The selected Apple model must have served the first chat.")
         }
         try integration.disable(executable: exe)
-        await listener.stop()
+        try await listener.stop()
         task.cancel()
         await task.value
         await native.release()

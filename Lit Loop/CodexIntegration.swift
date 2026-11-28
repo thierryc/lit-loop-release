@@ -10,16 +10,19 @@ struct CodexIntegration: Sendable {
     private let support: URL
     private let codexHome: URL?
     private let ollamaHome: URL
+    private let backgroundPicker: BackgroundPicker?
     private var receipt: URL { support.appending(path: "codex-restore.json") }
     static let catalogFilename = "codex-models.json"
     static func catalogURL(for endpoint: URL) -> URL {
         endpoint.deletingLastPathComponent().appending(path: catalogFilename)
     }
 
-    init(support: URL = LoopPaths.support, codexHome: URL? = nil, ollamaHome: URL? = nil) {
+    init(support: URL = LoopPaths.support, codexHome: URL? = nil, ollamaHome: URL? = nil,
+         backgroundPickerService: BackgroundPicker.Service? = nil) {
         self.support = support
         self.codexHome = codexHome
         self.ollamaHome = ollamaHome ?? (codexHome ?? FileManager.default.homeDirectoryForCurrentUser).appending(path: ".ollama")
+        self.backgroundPicker = backgroundPickerService.map { .init(support: support, service: $0) }
     }
 
     var hasSettings: Bool { FileManager.default.fileExists(atPath: receipt.path) }
@@ -66,6 +69,13 @@ struct CodexIntegration: Sendable {
 
     var usesSharedPicker: Bool {
         (try? readReceipt().applied["openai_base_url"] as? String) != nil
+    }
+
+    var usesBackgroundPicker: Bool { (try? readReceipt().background) == true }
+    var backgroundHasOtherModelServer: Bool { backgroundPicker?.hasOtherModelServer == true }
+
+    func stopBackgroundPicker() async throws {
+        try await backgroundPicker?.stop()
     }
 
     private var sharedCatalog: URL { support.appending(path: "shared-picker-models.json") }
@@ -198,7 +208,10 @@ struct CodexIntegration: Sendable {
         guard components.count == 3, components[2] == "v1",
               let token = UUID(uuidString: components[1]),
               base == "http://127.0.0.1:\(port)/\(token.uuidString.lowercased())/v1" else { return true }
+        return await Self.isPickerEndpointActive(endpoint)
+    }
 
+    static func isPickerEndpointActive(_ endpoint: URL) async -> Bool {
         // The shared listener returns 426 for GET /responses on its private path without forwarding.
         // An unrelated process may have reused the old port after Lit Loop exited.
         let configuration = URLSessionConfiguration.ephemeral
@@ -361,7 +374,7 @@ struct CodexIntegration: Sendable {
     }
 
     func connect(executable: URL, models: [LocalModelDescriptor], endpoint: URL,
-                 apiKey: String, includeOllama: Bool = false, llama: LlamaServerCatalog? = nil) async throws -> SharedPickerRouter.Listener? {
+                 apiKey: String, includeOllama: Bool = false, llama: LlamaServerCatalog? = nil) async throws -> CodexPickerConnection? {
         guard !hasSettings else { throw LoopError("Turn off the existing Codex connection first.") }
         let rpc = try CodexRPC(executable: executable, home: codexHome)
         defer { rpc.close() }
@@ -375,24 +388,61 @@ struct CodexIntegration: Sendable {
         let picker = try await picker(rpc: rpc, config: config, models: models, includeOllama: includeOllama, llama: llama)
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try picker.data.write(to: sharedCatalog, options: .atomic)
-        let listener = try await SharedPickerRouter(runtime: endpoint, runtimeKey: apiKey, routes: picker.routes).start()
+        let listener: CodexPickerConnection
+        if let backgroundPicker {
+            listener = try await backgroundPicker.start(routes: picker.routes, runtime: .init(endpoint: endpoint, key: apiKey))
+        } else {
+            listener = CodexPickerConnection(try await SharedPickerRouter(runtime: endpoint, runtimeKey: apiKey, routes: picker.routes).start())
+        }
         let applied: [String: Any] = ["model_catalog_json": sharedCatalog.path, "openai_base_url": listener.endpoint.absoluteString]
         let original = Dictionary(uniqueKeysWithValues: applied.keys.map { ($0, config.value(at: $0)) })
         let upstream = Dictionary(uniqueKeysWithValues: applied.keys.map { ($0, config.effectiveValue(at: $0)) })
         do {
-            try Self.writeJSON(["version": 2, "alias": alias, "configPath": Self.configPath(config), "original": original, "applied": applied, "upstream": upstream], to: receipt)
+            try Self.writeJSON(["version": 2, "alias": alias, "configPath": Self.configPath(config),
+                                "original": original, "applied": applied, "upstream": upstream,
+                                "background": listener.background != nil], to: receipt)
             try rpc.write(applied, using: config)
             try verify(picker, executable: executable, endpoint: listener.endpoint)
             return listener
         } catch {
-            await listener.stop()
-            if hasSettings { try disable(executable: executable) }
+            if hasSettings {
+                do { try disable(executable: executable) }
+                catch {
+                    try? listener.background?.pause(at: listener.endpoint)
+                    throw error
+                }
+            }
+            try? await listener.stop()
             throw error
         }
     }
 
+    func resumeBackgroundPicker(executable: URL, models: [LocalModelDescriptor], runtime: SharedPickerRouter.Runtime,
+                                includeOllama: Bool, llama: LlamaServerCatalog?) async throws -> CodexPickerConnection {
+        guard let backgroundPicker else { throw LoopError("The background Codex picker is unavailable.") }
+        let rpc = try CodexRPC(executable: executable, home: codexHome)
+        defer { rpc.close() }
+        let config = try rpc.userConfig()
+        let journal = try readReceipt(for: config)
+        guard journal.background, let base = journal.applied["openai_base_url"] as? String,
+              let endpoint = URL(string: base) else { throw LoopError("The background Codex connection is missing.") }
+        guard config.effectiveValue(at: "model_catalog_json") as? String == sharedCatalog.path,
+              config.effectiveValue(at: "openai_base_url") as? String == endpoint.absoluteString else {
+            throw LoopError("Codex routing changed outside Lit Loop.")
+        }
+        let listener = try await backgroundPicker.resume(at: endpoint)
+        try backgroundPicker.attach(runtime, at: endpoint)
+        do {
+            _ = try await refreshPicker(executable: executable, models: models, includeOllama: includeOllama, llama: llama, listener: listener)
+        } catch {
+            try? backgroundPicker.pause(at: endpoint)
+            throw error
+        }
+        return listener
+    }
+
     func refreshPicker(executable: URL, models: [LocalModelDescriptor], includeOllama: Bool,
-                       llama: LlamaServerCatalog? = nil, listener: SharedPickerRouter.Listener, requireOllamaModels: Bool = false) async throws -> Bool {
+                       llama: LlamaServerCatalog? = nil, listener: CodexPickerConnection, requireOllamaModels: Bool = false) async throws -> Bool {
         let rpc = try CodexRPC(executable: executable, home: codexHome)
         defer { rpc.close() }
         let config = try rpc.userConfig()
@@ -407,15 +457,17 @@ struct CodexIntegration: Sendable {
         let previous = try Data(contentsOf: sharedCatalog)
         let oldRoutes = await listener.routing.routes
         let changed = previous != picker.data || oldRoutes != picker.routes
-        if changed {
-            try picker.data.write(to: sharedCatalog, options: .atomic)
-            await listener.routing.replace(with: picker.routes)
+        do {
+            if changed {
+                try picker.data.write(to: sharedCatalog, options: .atomic)
+                try await listener.replaceRoutes(picker.routes)
+            }
+            try verify(picker, executable: executable, endpoint: listener.endpoint)
         }
-        do { try verify(picker, executable: executable, endpoint: listener.endpoint) }
         catch {
             if changed {
                 try previous.write(to: sharedCatalog, options: .atomic)
-                await listener.routing.replace(with: oldRoutes)
+                try await listener.replaceRoutes(oldRoutes)
             }
             throw error
         }
@@ -575,7 +627,7 @@ struct CodexIntegration: Sendable {
         URL(fileURLWithPath: config.path).resolvingSymlinksInPath().standardizedFileURL.path
     }
 
-    private func readReceipt(for config: CodexRPC.UserConfig? = nil) throws -> (original: [String: Any], applied: [String: Any], alias: String?, version: Int, upstream: [String: Any]) {
+    private func readReceipt(for config: CodexRPC.UserConfig? = nil) throws -> (original: [String: Any], applied: [String: Any], alias: String?, version: Int, upstream: [String: Any], background: Bool) {
         let data = try Data(contentsOf: receipt)
         guard let journal = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let original = journal["original"] as? [String: Any],
@@ -587,7 +639,8 @@ struct CodexIntegration: Sendable {
         }
         let version = journal["version"] as? Int ?? 0
         guard (0...2).contains(version) else { throw LoopError("Update Lit Loop to read this recovery record.") }
-        return (original, applied, journal["alias"] as? String ?? applied["model"] as? String, version, journal["upstream"] as? [String: Any] ?? [:])
+        return (original, applied, journal["alias"] as? String ?? applied["model"] as? String,
+                version, journal["upstream"] as? [String: Any] ?? [:], journal["background"] as? Bool == true)
     }
 
     static func modelCatalog(alias: String, name: String, context: Int, supportsImages: Bool = false, supportsAudio: Bool = false) -> [String: Any] {

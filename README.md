@@ -65,7 +65,7 @@ In **Apps**, choose **Connect** next to **ChatGPT** to publish available Apple I
 
 The shared picker follows updates to the source model catalogs and the Codex client. Disconnecting restores the settings Lit Loop still owns and preserves intervening user edits. A fresh offline Codex profile without a cached native catalog can use the separate local provider.
 
-Quitting Lit Loop also disconnects ChatGPT and restores its previous Codex settings. If ChatGPT or the Codex CLI was open, restart it to pick up the restored settings. To use local models again, reopen Lit Loop and choose **Apps → ChatGPT → Connect**.
+With the shared picker connected, quitting Lit Loop leaves ChatGPT open and keeps local models in the picker. A background router keeps GPT available, and local requests ask you to reopen Lit Loop. Reopening Lit Loop makes the local models available again. If macOS asks, allow Lit Loop under **System Settings → General → Login Items & Extensions**. To remove the picker entries and stop the router, use **Apps → ChatGPT → Disconnect**. Quitting a separate-provider connection restores its previous settings.
 
 Open **Llama App** from Apps to manage GGUF models, or **Ollama** to manage Ollama models. The Ollama switch in Apps reflects Ollama’s ChatGPT setting when configured. When Lit Loop manages the shared picker, use that switch to include or remove Ollama models.
 

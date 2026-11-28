@@ -200,7 +200,7 @@ struct OllamaContextReport: Sendable {
 }
 
 /// The router lists cached GGUF models without loading their weights.
-struct LlamaServerCatalog: Sendable, Equatable {
+struct LlamaServerCatalog: Sendable, Equatable, Codable {
     let port: Int
     let models: [LocalModelDescriptor]
 

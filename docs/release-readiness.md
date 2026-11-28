@@ -1,6 +1,6 @@
 # Public release review
 
-**26 November 2026 — build 36 is the current candidate and the first official release is on hold.** Build 27 was a private beta. The clean release repository starts with build 28. GitHub reports that the release repository is private and has no releases.
+**November 28, 2026 — build 39 passed VirtualBuddy acceptance. The first official release is on hold.** Build 27 was a private beta. The clean release repository starts with build 28. GitHub reports that the release repository is private and has no releases.
 
 The [local model test guide](local-model-tests.md) describes the supported test workflows and model limits.
 
@@ -19,9 +19,21 @@ The [local model test guide](local-model-tests.md) describes the supported test 
 
 The Release suite passed 63 tests, with 11 skipped and zero failures. The shutdown tests used disposable Codex homes and verified restoration, explicit reconnection, preservation of later settings, retry after a damaged or missing receipt, and interruption of a request in progress. An isolated AppKit fixture also verified cancellation and an external quit request through the native delegate.
 
-Before shipping the next candidate, exercise **Quit Lit Loop** and an ordinary macOS restart with the shared picker connected. Check that cancelling the warning leaves the connection usable. After confirming quit, start ChatGPT or the Codex CLI with Lit Loop closed and verify that the prior provider and model catalog are available. Reopen Lit Loop, confirm it starts disconnected, then choose **Apps → ChatGPT → Connect** and try a supported local model in a fresh chat. Repeat with the separate provider when qualifying the offline path. [Connection recovery](codex-recovery.md)
+Build 39 keeps the shared picker and GPT available while Lit Loop is closed. The separate provider restores its previous settings on quit. [Connection recovery](codex-recovery.md)
 
-On November 27, Release smoke tests on the signing Mac passed for the Apple Intelligence and Ollama shared picker and for Llama App model switching. The Claude Code test got the expected result through Apple Intelligence. Qwen2.5 0.5B through Claude Code again produced an incorrect result, so the integration remains unqualified for tool-use claims. A real Codex desktop subagent and the VirtualBuddy restart still need to pass on the candidate. [Codex desktop acceptance test](../README.md#build-and-verify)
+On November 27, Release smoke tests on the signing Mac passed for the Apple Intelligence and Ollama shared picker and for Llama App model switching. Claude Code got the expected short answer through Apple Intelligence and Qwen3 4B. Qwen2.5 0.5B again produced an incorrect answer. These short prompts leave tool use unqualified. A real Codex desktop subagent still needs to pass on the candidate. [Codex desktop acceptance test](../README.md#build-and-verify)
+
+## Build 39 QA candidate
+
+The Developer ID–signed build passed the shutdown and reconnection acceptance test in VirtualBuddy on macOS 27.3 (`26C5047e`). Cancel kept Lit Loop and the picker running. Confirming Quit closed Lit Loop while ChatGPT kept the same process and model list. GPT answered and local requests asked to reopen Lit Loop. After reboot, Lit Loop stayed closed, the same picker answered, and GPT worked. Reopening Lit Loop served a Qwen request at the same address. Explicit Disconnect stopped the router and restored the original picker.
+
+The Release suite passed 63 tests, with 13 skipped and zero failures. It included live GPT through the paused background router and local MLX inference. Qwen's arithmetic result varied in the guest. This test verifies routing and reconnection. The desktop tool delegation check and a clean Gatekeeper install of a notarized release artifact remain pending.
+
+## Build 38 QA candidate
+
+Build 38 was assembled from local commit `cdc6261` on top of the private release branch. All seven shutdown tests passed against that commit. The Developer ID signatures on the app and rehearsal DMG verified. The dependency notices matched the resolved sources, and OSV returned no findings for 35 locked revisions and two vendored revisions. Apple’s notarization tool could not locate the `LitLoop-notary` Keychain profile. [Notarization setup](updates.md#set-up-a-local-notarization-profile)
+
+The VirtualBuddy guest on macOS 27.3 (`26C5047e`) verified that cancelling quit preserved the picker and that a confirmed quit closed the process and exact picker route and restored the previous Codex settings. After the guest reboot, GPT answered with Lit Loop closed, and explicit reconnection created a fresh route that returned a Qwen reply. A final quit restored the baseline again. Qwen’s arithmetic result varied. Lit Loop was already open at the first post-reboot check, so the run leaves restoration timing before its first post-reboot launch unverified.
 
 ## Build 36 dependency update
 

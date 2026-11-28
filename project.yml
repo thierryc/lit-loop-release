@@ -67,6 +67,15 @@ targets:
         type: file
         buildPhase: resources
     postBuildScripts:
+      - name: Embed Codex picker launch agent
+        script: |
+          set -eu
+          mkdir -p "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Library/LaunchAgents"
+          /usr/bin/install -m 644 "$SCRIPT_INPUT_FILE_0" "$SCRIPT_OUTPUT_FILE_0"
+        inputFiles:
+          - "$(SRCROOT)/Support/studio.litsquare.LitLocalLoop.codex-picker.plist"
+        outputFiles:
+          - "$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Library/LaunchAgents/studio.litsquare.LitLocalLoop.codex-picker.plist"
       - name: Embed isolated speech runtime
         script: /bin/sh "$SRCROOT/Support/embed-transcriber.sh"
         inputFiles:
@@ -102,7 +111,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: studio.litsquare.LitLocalLoop
         PRODUCT_NAME: Lit Loop
         MARKETING_VERSION: "1.2.0"
-        CURRENT_PROJECT_VERSION: "38"
+        CURRENT_PROJECT_VERSION: "39"
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         ENABLE_APP_SANDBOX: NO
         ENABLE_HARDENED_RUNTIME: YES

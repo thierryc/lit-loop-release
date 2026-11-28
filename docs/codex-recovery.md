@@ -1,16 +1,16 @@
 # How Lit Loop changes Codex and how to undo it
 
-**Normal quit.** Finish any active Codex tasks, then choose **Quit Lit Loop**. If the apps are connected, Lit Loop warns that running tasks can stop and asks you to confirm **Disconnect and Quit**. Lit Loop restores the previous Codex settings before it closes, including when macOS logs out, restarts, or shuts down normally. If ChatGPT or a Codex CLI session was already open, restart it to load those settings. If restoration fails, Lit Loop stays open and offers **Connection Help**.
+**Normal quit.** Choose **Quit Lit Loop**. With the shared picker connected, Lit Loop warns that local tasks may stop. ChatGPT stays open and retains the model list. The background router keeps GPT available, and a request for a local model asks you to reopen Lit Loop. Connections that use the separate provider restore their settings on quit.
 
-**Disconnect while Lit Loop stays open.** In Lit Loop, choose **Apps → ChatGPT → Disconnect** and follow the restart prompt. Finish active work before disconnecting or removing Lit Loop.
+**Disconnect while Lit Loop stays open.** In Lit Loop, choose **Apps → ChatGPT → Disconnect** and follow the restart prompt. This restores the previous settings and stops the background router. Finish active work before disconnecting or removing Lit Loop.
 
 ## Reconnect and resume work
 
-Open Lit Loop and choose **Apps → ChatGPT → Connect**. Follow any restart prompt, then start a new Codex chat in the same project and choose a local model. If an interrupted chat still fails, resume it with its original model when available, or copy a short plain-text handoff into the new chat.
+Reopen Lit Loop to resume serving local models through the shared picker. If the connection was removed, choose **Apps → ChatGPT → Connect** and follow the restart prompt. Retry the interrupted request. If it still fails, start a new Codex chat in the same project, select the original model, and paste a short handoff.
 
 ## If Codex points at a stopped Lit Loop
 
-After a force quit or unexpected shutdown, reopen Lit Loop on the same Mac and with the same Codex home. On startup, Lit Loop uses its recovery receipt to restore the settings it still owns and stays disconnected. Then restart ChatGPT or the Codex CLI. If Lit Loop reports that recovery failed or the app is unavailable, follow **Manual recovery** below.
+After a force quit or unexpected shutdown, reopen Lit Loop on the same Mac and with the same Codex home. It checks the shared picker and restores the previous settings if the background router is unavailable. If macOS disabled the router, allow Lit Loop under **System Settings → General → Login Items & Extensions**, then connect again. For older foreground connections, Lit Loop restores the settings it still owns on startup. If Lit Loop reports that recovery failed or the app is unavailable, follow **Manual recovery** below.
 
 ## What Connect writes
 
@@ -25,7 +25,7 @@ The receipt is `~/Library/Application Support/Lit Local Loop/codex-restore.json`
 
 ## Manual recovery if Lit Loop cannot disconnect
 
-1. Finish active work and close the affected clients. Try quitting Lit Loop normally. If it stays open because restoration failed, leave it open while you repair the settings. If it quits, the picker works after restarting, and the receipt is gone, recovery is complete.
+1. Finish active work and try **Apps → ChatGPT → Disconnect**. If the previous picker returns after restarting and the receipt is gone, recovery is complete. Otherwise, close the affected clients before editing their settings.
 2. Make private copies before editing. The example below uses the shell’s Codex home. Substitute the actual user file if the desktop app uses a different one. You can also run this before your first connection to save a pre-connection snapshot.
 
    ```sh
