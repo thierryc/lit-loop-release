@@ -211,7 +211,9 @@ private struct ClaudeCodeCard: View {
     @State private var appIcon: NSImage?
 
     var body: some View {
-        IntegrationRow(title: "Claude Code", detail: "Use Apple Intelligence and local MLX chat models in Claude Code.") {
+        IntegrationRow(title: "Claude Code",
+                       detail: "Use Apple Intelligence and local MLX chat models in Claude Code.",
+                       tag: "Experimental") {
             if let appIcon {
                 Image(nsImage: appIcon).resizable().scaledToFit()
             } else {
@@ -315,6 +317,7 @@ private struct ClaudeCodeSetup: View {
 private struct IntegrationRow<Icon: View, Action: View>: View {
     let title: String
     let detail: String
+    var tag: String? = nil
     @ViewBuilder let icon: Icon
     @ViewBuilder let action: Action
 
@@ -322,7 +325,11 @@ private struct IntegrationRow<Icon: View, Action: View>: View {
         HStack(spacing: 12) {
             icon.frame(width: 40, height: 40).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.headline)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(title).font(.headline)
+                    if let tag { ModelTag(title: tag) }
+                }
+                .accessibilityElement(children: .combine)
                 Text(detail).font(.callout).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
