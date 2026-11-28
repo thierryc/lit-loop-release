@@ -1,6 +1,6 @@
 # Public release review
 
-**The first release candidate is Lit Loop 1.2.0 (build 43).** The release repository is private, and publication requires the owner's approval. VirtualBuddy verified the shutdown and reconnection flow in build 39, onboarding in build 40, and installation of the split model sidebar in build 41.
+**The first release is Lit Loop 1.2.0 (build 44).** The Installed Models empty state centers beneath the model list. VirtualBuddy verified the shutdown and reconnection flow in build 39, onboarding in build 40, and the split model sidebar in build 41. The exact build 43 DMG passed Gatekeeper and first launch in a fresh VirtualBuddy account.
 
 The [local model test guide](local-model-tests.md) describes the supported test workflows and model limits.
 

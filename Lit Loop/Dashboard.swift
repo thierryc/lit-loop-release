@@ -478,6 +478,7 @@ private struct ModelLibraryView: View {
                     } actions: {
                         if NativeModel.supportsMLX { Button("Open Discover") { navigation.showDiscover() } }
                     }
+                    .frame(maxWidth: .infinity, alignment: .center)
                 }
                 if category == nil && state.managesCompanionModels {
                     companionModels("Managed by Ollama", models: state.pickerOllamaModels)
