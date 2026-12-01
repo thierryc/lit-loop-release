@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from urllib.parse import quote
 from zipfile import ZipFile
 
 REPO = "thierryc/lit-loop-release"
@@ -125,7 +126,7 @@ def make_dmg(app, output, tools, rehearsal):
     print(target)
 
 
-def make_feed(archive, asset_id, destination, tools):
+def make_feed(archive, asset_id, destination, tools, release_tag=None):
     with ZipFile(archive) as bundle:
         info = plistlib.loads(bundle.read("Lit Loop.app/Contents/Info.plist"))
     build = check_app(info, tools)
@@ -144,8 +145,11 @@ def make_feed(archive, asset_id, destination, tools):
     for key, value in [("version", build), ("shortVersionString", info["CFBundleShortVersionString"]),
                        ("minimumSystemVersion", info["LSMinimumSystemVersion"])]:
         ET.SubElement(item, f"{{{SPARKLE}}}{key}").text = value
+    download_url = f"https://api.github.com/repos/{REPO}/releases/assets/{asset_id}"
+    if release_tag:
+        download_url = f"https://github.com/{REPO}/releases/download/{quote(release_tag, safe='')}/{archive.name}"
     ET.SubElement(item, "enclosure", {
-        "url": f"https://api.github.com/repos/{REPO}/releases/assets/{asset_id}",
+        "url": download_url,
         "length": str(archive.stat().st_size), "type": "application/zip",
         f"{{{SPARKLE}}}edSignature": signature})
     ET.indent(root)
@@ -171,6 +175,7 @@ if __name__ == "__main__":
     installer.add_argument("app", type=Path)
     installer.add_argument("output", type=Path)
     feed = commands.add_parser("feed")
+    feed.add_argument("--release-tag", help="Use the published GitHub download URL for this tag")
     feed.add_argument("archive", type=Path)
     feed.add_argument("asset_id", type=int)
     feed.add_argument("destination", type=Path)
@@ -180,4 +185,4 @@ if __name__ == "__main__":
     elif args.command == "dmg":
         make_dmg(args.app, args.output, args.tools.resolve(), args.rehearsal)
     else:
-        make_feed(args.archive, args.asset_id, args.destination, args.tools.resolve())
+        make_feed(args.archive, args.asset_id, args.destination, args.tools.resolve(), args.release_tag)

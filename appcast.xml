@@ -8,10 +8,10 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
       <sparkle:version>45</sparkle:version>
       <sparkle:shortVersionString>1.2.1</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <enclosure url="https://api.github.com/repos/thierryc/lit-loop-release/releases/assets/817430474" length="36190824" type="application/zip" sparkle:edSignature="+he6ZeTmK61LtcANuDQ48EcymS5lAYGh5OxBZGTngkGIROcnLUggQB2Om3ep883CsY8IrOdpFEfZP8o4Bs5jDA=="></enclosure>
+      <enclosure url="https://github.com/thierryc/lit-loop-release/releases/download/v1.2.1/Lit-Loop-45.zip" length="36190824" type="application/zip" sparkle:edSignature="+he6ZeTmK61LtcANuDQ48EcymS5lAYGh5OxBZGTngkGIROcnLUggQB2Om3ep883CsY8IrOdpFEfZP8o4Bs5jDA=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: OJo/mYH51JPTCzdhkX9Dx81TMDRrOe+vR+ovPm/7wRptPwKVy0DwzXpAc0ki8CFdfsddOaS/T+8HeUOAafRcCQ==
-length: 970
+edSignature: QhD+jFDnPDz97YdPbERqtYogASB2n7ubcrOw0EaCR793xJcbGFAT52jykd2RuuON1T1B4rDcVJ7bfCzKh7khCg==
+length: 975
 -->

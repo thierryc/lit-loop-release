@@ -15,7 +15,7 @@ The Sparkle key belongs to the macOS Keychain account `studio.litsquare.LitLocal
 1. Increment `CURRENT_PROJECT_VERSION` in `project.yml`. Regenerate the project with XcodeGen, build the Release scheme and run its tests.
 2. Set `tools` to the `bin` directory from the pinned Sparkle release. Run `python3 Support/update_release.py --tools "$tools" pack "/path/to/Lit Loop.app" /tmp/lit-loop-release`. The script checks the app signature, signing identity and feed configuration.
 3. Push the source commit. Create a GitHub release for that commit in `thierryc/lit-loop-release` and attach the generated ZIP. When using `gh release create`, pass `--repo thierryc/lit-loop-release` explicitly. Use a unique tag and archive for every build. Get the numeric ZIP asset ID with `gh api repos/thierryc/lit-loop-release/releases/tags/TAG --jq '.assets[] | [.name, .id]'`.
-4. Run `python3 Support/update_release.py --tools "$tools" feed /tmp/lit-loop-release/Lit-Loop-BUILD.zip ASSET_ID appcast.xml`. This signs and verifies the ZIP and the XML feed. Review the build number, then commit and push `appcast.xml` to the default branch. Publishing the feed advertises this build to installed clients. Keep the previous GitHub assets available for downloads already in progress.
+4. Run `python3 Support/update_release.py --tools "$tools" feed --release-tag TAG /tmp/lit-loop-release/Lit-Loop-BUILD.zip ASSET_ID appcast.xml`. This signs and verifies the ZIP and the XML feed. Check that the enclosure uses the published release’s direct ZIP URL and that an anonymous download matches the signed archive. Review the build number, then commit and push `appcast.xml` to the default branch. Publishing the feed advertises this build to installed clients. Keep the previous GitHub assets available for downloads already in progress.
 
 A draft release can be used for staging. Publish the release before advancing the feed so testers can access its asset. While the repository is private, its source, releases and feed require repository access.
 
@@ -35,7 +35,7 @@ Build a clean Release product without XCTest plug-ins. Sign with Developer ID an
 python3 Support/update_release.py --tools "$tools" pack --public "/path/to/Lit Loop.app" /tmp/lit-loop-release
 ```
 
-The public check validates the staple, Gatekeeper assessment and bundled MIT and dependency notices before it writes a ZIP. Upload that final ZIP and sign the feed for its actual GitHub asset ID. Changing the ZIP after signing invalidates the feed’s archive signature. Keep private credentials in Keychain. [Release review](release-readiness.md) · [Apple’s notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+The public check validates the staple, Gatekeeper assessment and bundled MIT and dependency notices before it writes a ZIP. Upload that final ZIP and sign the feed using the published GitHub release tag and asset ID. Changing the ZIP after signing invalidates the feed’s archive signature. Keep private credentials in Keychain. [Release review](release-readiness.md) · [Apple’s notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
 
 ## Set up a local notarization profile
 
