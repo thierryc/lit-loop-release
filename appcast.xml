@@ -4,14 +4,14 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
   <channel>
     <title>Lit Loop Updates</title>
     <item>
-      <title>Lit Loop 1.2.0 (build 44)</title>
-      <sparkle:version>44</sparkle:version>
-      <sparkle:shortVersionString>1.2.0</sparkle:shortVersionString>
+      <title>Lit Loop 1.2.1 (build 45)</title>
+      <sparkle:version>45</sparkle:version>
+      <sparkle:shortVersionString>1.2.1</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <enclosure url="https://api.github.com/repos/thierryc/lit-loop-release/releases/assets/806389143" length="36148909" type="application/zip" sparkle:edSignature="lFpxKrLFPTMaRuy1Hio4SNNxJJ4llT+zT0cn677h5byxtzlIDhKHN5NdeRaPDz3CAOqcT7zyTwrVSCA36I6vCw=="></enclosure>
+      <enclosure url="https://api.github.com/repos/thierryc/lit-loop-release/releases/assets/817430474" length="36190824" type="application/zip" sparkle:edSignature="+he6ZeTmK61LtcANuDQ48EcymS5lAYGh5OxBZGTngkGIROcnLUggQB2Om3ep883CsY8IrOdpFEfZP8o4Bs5jDA=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: HwxZZ/LLwKb5B7+27osUYzfbJ2GeDD+kIZHU7me3CaXS0/MijXqMZqC6XrzidCm1N8BiXch4JLznBOV0iXuBBQ==
+edSignature: OJo/mYH51JPTCzdhkX9Dx81TMDRrOe+vR+ovPm/7wRptPwKVy0DwzXpAc0ki8CFdfsddOaS/T+8HeUOAafRcCQ==
 length: 970
 -->
