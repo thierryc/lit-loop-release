@@ -10,7 +10,7 @@ Open the Lit Loop DMG in Finder. Drag **Lit Loop** to the **Applications** folde
 
 [Browse the Apple MLX model catalog on the Lit Loop website](https://thierryc.github.io/lit-loop-site/apple-mlx-models.html).
 
-The installer contains the app and its runtimes. **Discover** lists third-party model recommendations. When you choose **Download**, Lit Loop fetches the model files directly from Hugging Face or reuses a verified cached copy. You can also import model files from a folder. You’re responsible for checking the model card and license and using the model within its terms, including for commercial use. [Model licensing guide](docs/privacy-and-models.md#downloaded-models) · [Hugging Face terms](https://huggingface.co/terms-of-service)
+The installer includes Lit Loop and its bundled runtimes. **Discover** lists third-party model recommendations. When you choose **Download**, Lit Loop fetches the model files directly from Hugging Face or reuses a verified cached copy. You can also import model files from a folder. You’re responsible for checking the model card and license and using the model within its terms, including for commercial use. [Model licensing guide](docs/privacy-and-models.md#downloaded-models) · [Hugging Face terms](https://huggingface.co/terms-of-service)
 
 Thank you to [Hugging Face](https://huggingface.co/) for hosting these files and to the model authors, maintainers, and community contributors for making them available.
 
@@ -23,6 +23,7 @@ In **Discover**, filter by **Text**, **Coding**, **Vision**, **Audio**, **EmbedM
 | Apple Intelligence | On-device text and, on supported macOS 27 systems, image understanding. Spoken recordings use Apple’s on-device speech recognizer. macOS may download language assets on first use. It requires a supported Mac, macOS 26 or later, and Apple Intelligence enabled in System Settings. |
 | Qwen2.5 Instruct 0.5B, Instruct 1.5B and Coder 1.5B Instruct (4-bit) · **Recommended** | The Instruct models handle short text prompts. Look under Coding for the Coder variant. |
 | Qwen2.5 VL 3B 4-bit | Text and image input through the Responses endpoint. Vision imports must match the supported model configuration and image processor. Research or evaluation only. Commercial use requires a separate license. [Qwen Research License](https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct/blob/main/LICENSE) |
+| Llama 3.2 Vision 11B Instruct 4-bit | Local image classification through the Responses endpoint. Requires at least 16 GB of unified memory and Python 3.11–3.14 for Apple silicon. Lit Loop installs its private MLX-VLM environment on the first request, then runs inference offline. [Model card](https://huggingface.co/mlx-community/Llama-3.2-11B-Vision-Instruct-4bit/tree/82f31be9840fa0d4c7e99257fe2e28b59a46df97) · [Llama 3.2 Community License](https://www.llama.com/llama3_2/license/) |
 | Whisper tiny | Offline speech transcription with MLX. Start the model, choose **Transcribe File…**, and select a local recording. Transcription uses the Mac’s language by default. |
 | EmbeddingGemma 2 BF16 | Download the embedding model and its preprocessing files. Use **Show in Finder** to open the folder for use with the embedding runtime on its model card. |
 | Clef Flash 4-bit | Download the decision model, joint head, and MLX loader. Use the loader described on its model card to score choices. |
@@ -36,6 +37,14 @@ For a local Python example, open the three-dot menu beside an installed Clef Fla
 The [Recommended Models guide](https://thierryc.github.io/lit-loop-site/recommended-models.html) lists the MLX chat models marked **Recommended** in Lit Loop, along with example Macs and memory budgets. See [Local model tests and feedback](docs/local-model-tests.md) for Codex file-read results and how to share your own.
 
 Downloadable models require Apple silicon and macOS 27 or later. Lit Loop runs Whisper in a bundled helper so the speech and language runtimes can use their pinned MLX dependencies independently.
+
+### Classify a local image with Llama Vision
+
+1. In Lit Loop 1.2.1, open **Discover → Vision** and download **Llama 3.2 Vision 11B Instruct**. The verified snapshot is about 6 GB.
+2. In **Installed Models**, open the model’s three-dot menu and choose **Start Server**. Copy the connection details from **Settings → Network → Copy Endpoint and Access Token**.
+3. Send one inline image and a short prompt to `POST /v1/responses` using the copied bearer token and model ID. Use an `input_image` part with a base64 PNG, JPEG, WebP, or GIF data URL and an `input_text` part for the prompt. Try “Choose one: bicycle, motorcycle, scooter, other, or unclear.”
+
+Install Apple silicon Python 3.11–3.14 from python.org or Homebrew. Lit Loop needs internet access to install its pinned MLX-VLM packages on the first request. Later requests use the local runtime and model files. If you turn on **Unload when idle**, Lit Loop releases the weights while leaving the endpoint available. You can also select this model from the Codex picker when the integration is connected. [Verification results](docs/local-model-tests.md#local-vision-inference)
 
 ### Use local models in Claude Code
 
@@ -107,6 +116,8 @@ Lit Loop uses signed GitHub Releases for automatic updates. See [update settings
 Open the Xcode project in Xcode 27 with the Metal toolchain installed. Resolve the pinned Swift packages and build the **Lit Loop** scheme. The deployment target is macOS 15. Regenerate the project from `project.yml` with XcodeGen after changing targets or packages.
 
 Run **Product → Test**. Supply `LIT_LOOP_MLX_FIXTURE` with a local text-model directory, optionally `LIT_LOOP_SECOND_MLX_FIXTURE` with a different text model to test switching back and forth, `LIT_LOOP_CODEX_CLIENT` with the installed Codex executable, and `LIT_LOOP_CODEX_PROBE=1` for live model and CLI checks. The optional `LIT_LOOP_LIVE_GPT` and `LIT_LOOP_LIVE_OLLAMA` checks accept provider model IDs. Set `LIT_LOOP_TEST_CACHED_MODEL_HUB` to a Hub cache with the pinned Qwen2.5 0.5B snapshot to exercise cache reuse while the configured download folder is unavailable. To exercise a real shared-cache download, set `LIT_LOOP_TEST_SHARED_HUB_ROOT` to a temporary directory and `LIT_LOOP_TEST_HUB_PYTHON` to a Python interpreter with `huggingface_hub`. This test seeds one configuration file, downloads the pinned SmolLM2 weights through Lit Loop, and opens the same snapshot offline before and after library removal. Set `LIT_LOOP_TEST_MLX_PYTHON_LOAD=1` when the interpreter also has `mlx-lm` to run a forward pass. Prefix environment names with `TEST_RUNNER_` when passing them through xcodebuild.
+
+Set `LIT_LOOP_LIVE_VISION_DIR` to an empty scratch directory to exercise real Llama and Qwen vision downloads, image responses, and the five-minute idle reload. The test keeps the snapshots and managed runtime there for reruns. Set `LIT_LOOP_CODEX_CLIENT` to also exercise the model picker with an isolated Codex configuration.
 
 With a model running, **Apps → Model Diagnostics…** can check a response or explicitly run **Check Codex Tools** in a temporary folder. Before releasing Codex subagent support, verify that a real Codex desktop subagent selected as `lit-loop-apple` completes a fresh task through the candidate build. This release check exercises the desktop subagent request format.
 

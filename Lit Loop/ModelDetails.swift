@@ -65,7 +65,11 @@ struct ModelDetails: View {
             Divider()
             Form {
                 Section("Model") {
-                    LabeledContent("Runtime", value: builtIn ? "Apple Foundation Models" : kind.usesExternalRuntime ? "External MLX runtime" : "Apple MLX")
+                    if catalog?.requiresManagedVisionRuntime == true || metadata?.architecture == "mllama" {
+                        LabeledContent("Runtime", value: "MLX-VLM managed by Lit Loop")
+                    } else {
+                        LabeledContent("Runtime", value: builtIn ? "Apple Foundation Models" : kind.usesExternalRuntime ? "External MLX runtime" : "Apple MLX")
+                    }
                     LabeledContent("Input", value: inputDescription)
                     LabeledContent("Output", value: outputDescription)
                     if let architecture = metadata?.architecture { LabeledContent("Architecture", value: architecture) }
@@ -108,6 +112,9 @@ struct ModelDetails: View {
                             }
                             if let license = catalog.researchLicenseURL {
                                 ModelResearchLicenseNotice(url: license)
+                            }
+                            if catalog.requiresManagedVisionRuntime {
+                                Link("Llama 3.2 Community License", destination: CatalogModel.llamaVisionLicenseURL)
                             }
                         }
                         if let bytes = metadata?.weightBytes {

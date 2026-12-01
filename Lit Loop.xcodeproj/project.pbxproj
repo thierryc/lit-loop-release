@@ -25,6 +25,7 @@
 		2F63A537E7D632B41FF3F6FD /* StorageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BCD319288BAE13FCEE0A7BA /* StorageView.swift */; };
 		331AF9942D12E2C72B83FB44 /* start-model.py in Resources */ = {isa = PBXBuildFile; fileRef = 6907226944C3849258B0451A /* start-model.py */; };
 		36B98DED75085A385419CECB /* CompanionApps.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3ACE55C0D0CEB7DB000BDA71 /* CompanionApps.swift */; };
+		412BF044AD87077C2BA52B42 /* mllama-worker.py in Resources */ = {isa = PBXBuildFile; fileRef = 0E0E58772B8277FE3282AB10 /* mllama-worker.py */; };
 		4C0541F7B463FC629B5A0705 /* ModelCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6951E176CC67ABA137C428E4 /* ModelCatalog.swift */; };
 		4C09AB1FF31521429D074D57 /* Hummingbird in Frameworks */ = {isa = PBXBuildFile; productRef = D7B1C4A0C96BC496B42A545B /* Hummingbird */; };
 		4D2FADB65760BCDC935722C4 /* ModelLibraryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EF199C5637429C2FB3269D5 /* ModelLibraryTests.swift */; };
@@ -50,6 +51,7 @@
 		AC74EB1F5561DFD37881CC3B /* ThirdPartyNotices.txt in Resources */ = {isa = PBXBuildFile; fileRef = 56BAEFC7DA5B415EA43F8C0A /* ThirdPartyNotices.txt */; };
 		AD5979745C730047B1469863 /* ModelPythonExample.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0CD7F4DEEC93C41D6B5AAC7 /* ModelPythonExample.swift */; };
 		AF655910603816CF5CA1008F /* UpdateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A81A1CD30108EB6D105D468 /* UpdateTests.swift */; };
+		B0655B6EA72792FEB25B4798 /* ManagedVisionWorker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3362B753F6D1A37453D1DF4A /* ManagedVisionWorker.swift */; };
 		B0DC16BA1DDAAD83FC17455C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = DB85DAD0B75EC4A85D532D59 /* Assets.xcassets */; };
 		B4870AF3EF502C497AD97290 /* RuntimeCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D307206CF0D91BD7155F06E /* RuntimeCommand.swift */; };
 		B6A2E64D8578154D517ED31E /* NativeResponseInputTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EF9295059169D4AEC6E8101 /* NativeResponseInputTests.swift */; };
@@ -78,12 +80,14 @@
 /* Begin PBXFileReference section */
 		056795A9C28A859E756A60F7 /* ModelRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelRuntime.swift; sourceTree = "<group>"; };
 		08B36FEE0BC8652E42997428 /* LICENSE */ = {isa = PBXFileReference; path = LICENSE; sourceTree = "<group>"; };
+		0E0E58772B8277FE3282AB10 /* mllama-worker.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = "mllama-worker.py"; sourceTree = "<group>"; };
 		1160F57C24AFE980940E60B2 /* swift-huggingface */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "swift-huggingface"; path = "Dependencies/swift-huggingface"; sourceTree = SOURCE_ROOT; };
 		14671BD9C9BD494FDE6B429F /* SpeechWorker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechWorker.swift; sourceTree = "<group>"; };
 		2696CC680E06EE5FC3C51F9D /* codex-recovery.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = "codex-recovery.md"; sourceTree = "<group>"; };
 		28446B4542619AF5C67B9BB8 /* Lit Loop.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Lit Loop.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		2DB925036B048B720F54C04C /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		2F30814E3C5BE56990F02ECB /* AppleSpeech.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleSpeech.swift; sourceTree = "<group>"; };
+		3362B753F6D1A37453D1DF4A /* ManagedVisionWorker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManagedVisionWorker.swift; sourceTree = "<group>"; };
 		386D0D8D118D7011564ADD15 /* AppUpdates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppUpdates.swift; sourceTree = "<group>"; };
 		3961EA7598C8961109410BD1 /* LocalModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalModelTests.swift; sourceTree = "<group>"; };
 		3ACE55C0D0CEB7DB000BDA71 /* CompanionApps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionApps.swift; sourceTree = "<group>"; };
@@ -170,6 +174,7 @@
 		5D09C01F06667A73EA118445 /* Support */ = {
 			isa = PBXGroup;
 			children = (
+				0E0E58772B8277FE3282AB10 /* mllama-worker.py */,
 				6907226944C3849258B0451A /* start-model.py */,
 			);
 			path = Support;
@@ -224,6 +229,7 @@
 				CF686BCDA8C2E0A606935666 /* LocalResponsesClient.swift */,
 				E338042884EC8AAB3BA5318C /* LoopPaths.swift */,
 				5F63B15210363AA74965505D /* LoopState.swift */,
+				3362B753F6D1A37453D1DF4A /* ManagedVisionWorker.swift */,
 				F178A76E4D6BD6AD2961B937 /* MenuBarController.swift */,
 				6951E176CC67ABA137C428E4 /* ModelCatalog.swift */,
 				40FD3557886B7A0F56F1DEE2 /* ModelDetails.swift */,
@@ -363,6 +369,7 @@
 				1E234A6F95CDFA670CB74D51 /* Lit Loop.icon in Resources */,
 				AC74EB1F5561DFD37881CC3B /* ThirdPartyNotices.txt in Resources */,
 				974017ECC3BD5C116A42EB66 /* codex-recovery.md in Resources */,
+				412BF044AD87077C2BA52B42 /* mllama-worker.py in Resources */,
 				331AF9942D12E2C72B83FB44 /* start-model.py in Resources */,
 				8D08538AE1995DAA5E7907F3 /* zstd-license.txt in Resources */,
 			);
@@ -453,6 +460,7 @@
 				CFAA0BF0DE4098B4E00FB103 /* LocalResponsesClient.swift in Sources */,
 				1056CC04D0AACEC7A7986478 /* LoopPaths.swift in Sources */,
 				D87040437F4479DDA0F5D78D /* LoopState.swift in Sources */,
+				B0655B6EA72792FEB25B4798 /* ManagedVisionWorker.swift in Sources */,
 				8C9ADA15D54F3FE3D16ACC2B /* MenuBarController.swift in Sources */,
 				4C0541F7B463FC629B5A0705 /* ModelCatalog.swift in Sources */,
 				977C90ECD3A667E81C27E750 /* ModelDetails.swift in Sources */,
@@ -489,7 +497,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 44;
+				CURRENT_PROJECT_VERSION = 45;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = NO;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -498,7 +506,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.2.0;
+				MARKETING_VERSION = 1.2.1;
 				PRODUCT_BUNDLE_IDENTIFIER = studio.litsquare.LitLocalLoop;
 				PRODUCT_NAME = "Lit Loop";
 				SDKROOT = macosx;
@@ -568,7 +576,7 @@
 				CODE_SIGN_IDENTITY = "Developer ID Application";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 44;
+				CURRENT_PROJECT_VERSION = 45;
 				DEVELOPMENT_TEAM = N9U29A4T8J;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -578,7 +586,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.2.0;
+				MARKETING_VERSION = 1.2.1;
 				PRODUCT_BUNDLE_IDENTIFIER = studio.litsquare.LitLocalLoop;
 				PRODUCT_NAME = "Lit Loop";
 				SDKROOT = macosx;
@@ -593,7 +601,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 44;
+				CURRENT_PROJECT_VERSION = 45;
 				DEVELOPMENT_TEAM = N9U29A4T8J;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -603,7 +611,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.2.0;
+				MARKETING_VERSION = 1.2.1;
 				PRODUCT_BUNDLE_IDENTIFIER = studio.litsquare.LitLocalLoop;
 				PRODUCT_NAME = "Lit Loop";
 				PROVISIONING_PROFILE_SPECIFIER = "$(LIT_LOOP_PCC_PROFILE)";

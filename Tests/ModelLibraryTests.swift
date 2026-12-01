@@ -745,6 +745,11 @@ final class ModelLibraryTests: XCTestCase {
         let wrongSize = try folder(root, "Other Qwen VL")
         try fixture(wrongSize, type: "qwen2_5_vl")
         XCTAssertThrowsError(try LocalModel(file: wrongSize))
+        let otherLlama = try folder(root, "Other Llama vision")
+        try fixture(otherLlama, type: "mllama")
+        XCTAssertThrowsError(try LocalModel(file: otherLlama)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("Llama 3.2 Vision 11B Instruct 4-bit"))
+        }
         XCTAssertEqual(ModelDiscovery.scan(root).map(\.name), ["Text"])
     }
 

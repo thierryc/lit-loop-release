@@ -3,6 +3,7 @@ import Foundation
 enum LoopPaths {
     static let support = URL.applicationSupportDirectory
         .appending(path: "Lit Local Loop", directoryHint: .isDirectory)
+    static let visionRuntime = support.appending(path: "Python/Vision", directoryHint: .isDirectory)
 
     static func executable(in candidates: [String]) -> URL? {
         candidates.first { FileManager.default.isExecutableFile(atPath: $0) }

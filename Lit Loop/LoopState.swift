@@ -209,6 +209,7 @@ final class LoopState {
         defaults.set(enabled, forKey: Self.cachePreference)
     }
     let defaultModelDirectory: URL
+    private let visionRuntimeDirectory: URL
     private(set) var modelDirectory = ModelDownloads.root
     private(set) var modelDirectoryIssue: String?
     var canRestoreDefaultModelDirectory: Bool {
@@ -253,7 +254,7 @@ final class LoopState {
 
     var recommended: [CatalogModel] {
         guard NativeModel.supportsMLX else { return [] }
-        return CatalogModel.all.filter { $0.kind.usesExternalRuntime || suggestedContext(for: $0) != nil }
+        return CatalogModel.all.filter { $0.kind.usesExternalRuntime || $0.requiresManagedVisionRuntime || suggestedContext(for: $0) != nil }
     }
 
     var mlxModels: [LocalModel] {
@@ -283,6 +284,7 @@ final class LoopState {
 
     init(defaults: UserDefaults = .standard, integration: CodexIntegration = .init(),
          defaultModelDirectory: URL = ModelDownloads.root, hubCacheDirectory: URL = HuggingFaceCache.hubDirectory(),
+         visionRuntimeDirectory: URL = LoopPaths.visionRuntime,
          findHubCLI: @escaping @Sendable () -> URL? = { HuggingFaceCache.executable() },
          loginItem: LoginItemSetting = .init(),
          findCodexExecutable: @escaping @Sendable () -> URL? = { LoopState.codexExecutable() }) {
@@ -292,6 +294,7 @@ final class LoopState {
         self.hubCacheDirectory = hubCacheDirectory
         self.loginItem = loginItem
         self.defaultModelDirectory = defaultModelDirectory
+        self.visionRuntimeDirectory = visionRuntimeDirectory
         let minutes = defaults.integer(forKey: "runtime.idleMinutes")
         self.idleMinutes = [5, 15, 60].contains(minutes) ? minutes : 0
         self.networkMode = defaults.string(forKey: "runtime.networkMode").flatMap(InferenceNetworkMode.init(rawValue:)) ?? .local
@@ -819,12 +822,16 @@ final class LoopState {
     }
 
     private func makeRuntime(_ model: LocalModel?, descriptor: LocalModelDescriptor) -> ModelRuntime {
-        ModelRuntime(descriptor: descriptor, queue: model == nil ? nil : mlxQueue, idleDelay: idleDelay) {
+        let visionRuntimeDirectory = self.visionRuntimeDirectory
+        return ModelRuntime(descriptor: descriptor, queue: model == nil ? nil : mlxQueue, idleDelay: idleDelay) {
             if var model {
                 model.refreshLocation()
-                guard model.isAvailable else { throw LoopError("Reconnect the drive containing this model, then retry.") }
+                guard model.isAvailable else {
+                    throw LoopError(model.isSharedSnapshot ? "Reconnect the cache drive or download the complete model snapshot again." :
+                                        "Reconnect the drive containing this model, then retry.")
+                }
                 if model.kind == .audio { return try await .speech(folder: model.file) }
-                return try await .load(folder: model.file)
+                return try await .load(folder: model.file, visionRuntimeDirectory: visionRuntimeDirectory)
             }
             if #available(macOS 26, *) {
                 return try .system(allowPrivateCloudCompute: descriptor.alias == NativeModel.privateCloudComputeAlias)

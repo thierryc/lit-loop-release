@@ -76,7 +76,7 @@ struct RecommendedModels: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 12) {
                 modelInfo(model,
-                          metadata: metadata(for: model), url: model.repositoryURL)
+                          metadata: metadata(for: model), url: model.modelCardURL)
                 Spacer(minLength: 6)
                 ModelDetailsButton(name: model.name) { showDetails(model) }
                 if registered, let record = installed {
@@ -150,9 +150,14 @@ struct RecommendedModels: View {
             if let license = model.researchLicenseURL {
                 ModelResearchLicenseNotice(url: license)
             }
-            Link(destination: url) { Label("Model card and license", systemImage: "link") }
+            if model.requiresManagedVisionRuntime {
+                Text("Requires 16 GB of unified memory and Python 3.11–3.14 for Apple silicon. Lit Loop installs MLX-VLM on the first request.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Link("Llama 3.2 Community License", destination: CatalogModel.llamaVisionLicenseURL).font(.caption)
+            }
+            Link(destination: url) { Label(model.requiresManagedVisionRuntime ? "Model card" : "Model card and license", systemImage: "link") }
                 .font(.caption)
-                .accessibilityLabel("Read the \(model.name) model card and license on Hugging Face")
+                .accessibilityLabel("Read the \(model.name) model card on Hugging Face")
         }
     }
 

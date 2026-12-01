@@ -22,6 +22,10 @@ enum MLXModelKind: String, Codable, Sendable {
             return .decision
         }
         if type == "whisper" { return .audio }
+        if type == "mllama" {
+            try validateLlamaVision(folder: folder, configurationData: data)
+            return .vision
+        }
         if type == "qwen2_5_vl" {
             let files = CatalogModel.all.first { $0.id == "qwen25-vl-3b-mlx" }?.files ?? []
             for name in ["config.json", "preprocessor_config.json"] {
@@ -38,9 +42,30 @@ enum MLXModelKind: String, Codable, Sendable {
         let architecture = (config["architectures"] as? [String] ?? []).joined(separator: " ").lowercased()
         if multimodal || ["audio", "vision", "llava", "vlfor"].contains(where: architecture.contains) {
             let name = type.isEmpty ? "multimodal" : type
-            throw LoopError("Unsupported model architecture “" + name + "”. Choose Whisper for audio or Qwen2.5 VL 3B for vision in Models.")
+            throw LoopError("Unsupported model architecture “" + name + "”. Choose a supported model from Discover.")
         }
         return .text
+    }
+
+    private static func validateLlamaVision(folder: URL, configurationData: Data) throws {
+        let supported = "Choose the Llama 3.2 Vision 11B Instruct 4-bit checkpoint from Discover."
+        for file in CatalogModel.llamaVision.files {
+            let url = folder.appending(path: file.name).resolvingSymlinksInPath()
+            let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            guard values?.isRegularFile == true, FileManager.default.isReadableFile(atPath: url.path) else {
+                throw LoopError("Incomplete Llama vision snapshot. Missing \(file.name). \(supported)")
+            }
+            guard values?.fileSize.map(Int64.init) == file.bytes else {
+                throw LoopError("Llama vision snapshot has an unexpected size for \(file.name). \(supported)")
+            }
+            // Downloads verify weight hashes. Imports check shard sizes without rereading 6 GB on each load.
+            guard !file.name.hasSuffix(".safetensors") else { continue }
+            var digest = ArtifactDigest(file.checksum, bytes: file.bytes)
+            digest.update(file.name == "config.json" ? configurationData : try Data(contentsOf: url, options: .mappedIfSafe))
+            guard digest.matches() else {
+                throw LoopError("Unsupported Llama vision snapshot file \(file.name). \(supported)")
+            }
+        }
     }
 }
 

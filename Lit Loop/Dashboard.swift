@@ -542,6 +542,8 @@ private struct ModelLibraryView: View {
                 }
                 if let status = state.codexStatus(for: model) {
                     Text(status).foregroundStyle(.secondary).font(.caption)
+                } else if available, model?.kind == .vision, !isServerActive {
+                    Text("Available on demand").foregroundStyle(.secondary).font(.caption)
                 } else if selected {
                     Text(state.phase == .stopped ? "Selected" : state.runtimeStatus)
                         .foregroundStyle(.secondary).font(.caption)

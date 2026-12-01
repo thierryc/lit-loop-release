@@ -21,6 +21,7 @@ struct NativeModel {
     let respond: (String) async throws -> String
     let events: @MainActor @Sendable (Data) -> AsyncThrowingStream<NativeEvent, Error>
     let release: () async -> Void
+    var workerIsUsable: (() -> Bool)? = nil
     nonisolated static let onDeviceAlias = "lit-loop-apple"
     nonisolated static let privateCloudComputeAlias = "lit-loop-apple-pcc"
 
@@ -124,7 +125,7 @@ struct NativeModel {
         min(8192, declared ?? 4096)
     }
 
-    static func load(folder: URL) async throws -> Self {
+    static func load(folder: URL, visionRuntimeDirectory: URL = LoopPaths.visionRuntime) async throws -> Self {
         #if arch(arm64)
         if #available(macOS 27, *) {
             let configurationData = try Data(contentsOf: folder.appending(path: "config.json"))
@@ -133,6 +134,21 @@ struct NativeModel {
             guard kind != .audio else { throw LoopError("Start this model for audio transcription.") }
             guard kind.supportsChat else { throw LoopError("Use this model folder with its dedicated MLX runtime.") }
             let vision = kind == .vision
+            let textConfig = config["text_config"] as? [String: Any]
+            let context = mlxContextLimit(declared: config["max_position_embeddings"] as? Int ?? textConfig?["max_position_embeddings"] as? Int)
+            if config["model_type"] as? String == "mllama" {
+                let worker = try ManagedVisionWorker(folder: folder, runtimeDirectory: visionRuntimeDirectory, context: context)
+                do { try await worker.waitUntilReady() }
+                catch { await worker.stop(); throw error }
+                return Self(supportsImages: true, context: context, respond: { prompt in
+                    let data = try JSONSerialization.data(withJSONObject: ["input": prompt])
+                    var answer = ""
+                    for try await event in worker.events(data) {
+                        if case .text(let delta) = event { answer += delta }
+                    }
+                    return answer
+                }, events: { worker.events($0) }, release: { await worker.stop() }, workerIsUsable: { worker.isUsable })
+            }
             let model = MLXLanguageModel(configuration: .init(directory: folder),
                                          capabilities: vision ? [.vision, .toolCalling] : [.toolCalling], weightsLocation: { _ in folder },
                                          progress: .init()) { _, progress in
@@ -147,8 +163,6 @@ struct NativeModel {
                 try await model.preload()
                 try Task.checkCancellation()
                 let session = LanguageModelSession(model: model)
-                let textConfig = config["text_config"] as? [String: Any]
-                let context = mlxContextLimit(declared: config["max_position_embeddings"] as? Int ?? textConfig?["max_position_embeddings"] as? Int)
                 return Self(supportsImages: vision, context: context, respond: { try await session.respond(to: $0).content },
                             events: { data in NativeResponses.events(data, supportsImages: vision) { LanguageModelSession(model: model, tools: $0, transcript: $1) } },
                             release: { await model.evict() })
