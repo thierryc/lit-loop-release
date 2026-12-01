@@ -136,6 +136,7 @@ final class ModelRuntime {
         await eviction?.value
         try Task.checkCancellation()
         guard !closed else { throw CancellationError() }
+        if model?.workerIsUsable?() == false { await evict() }
         if model == nil {
             if load == nil {
                 isLoading = true
@@ -151,7 +152,14 @@ final class ModelRuntime {
         }
         try Task.checkCancellation()
         guard let model else { throw CancellationError() }
-        return try await operation(model)
+        do {
+            let result = try await operation(model)
+            try Task.checkCancellation()
+            return result
+        } catch {
+            if let workerIsUsable = model.workerIsUsable, Task.isCancelled || !workerIsUsable() { await evict() }
+            throw error
+        }
     }
 
     func events(_ data: Data) -> AsyncThrowingStream<NativeEvent, Error> {

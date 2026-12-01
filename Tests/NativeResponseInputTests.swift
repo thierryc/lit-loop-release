@@ -430,4 +430,161 @@ final class NativeResponseInputTests: XCTestCase {
         }
         await model.release()
     }
+
+    func testLiveLlamaVisionDownloadAndIdleReload() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard NativeModel.supportsMLX, let rootPath = environment["LIT_LOOP_LIVE_VISION_DIR"] else {
+            throw XCTSkip("Supply LIT_LOOP_LIVE_VISION_DIR for real Llama and Qwen vision downloads and inference.")
+        }
+        let root = URL(filePath: rootPath, directoryHint: .isDirectory)
+        let models = root.appending(path: "Models", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
+        let suite = "LitLoopLiveVision-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let codexHome = root.appending(path: "codex", directoryHint: .isDirectory)
+        let codex = environment["LIT_LOOP_CODEX_CLIENT"].map { URL(filePath: $0) }
+        let state = LoopState(defaults: defaults, integration: .init(support: root.appending(path: "Support"), codexHome: codexHome),
+                              defaultModelDirectory: models, hubCacheDirectory: root.appending(path: "Hub"),
+                              visionRuntimeDirectory: root.appending(path: "Runtime"), findCodexExecutable: { codex })
+        state.savePort(Int.random(in: 30000...48000))
+        state.setIdleMinutes(5)
+        addTeardownBlock { @MainActor in
+            if state.linked { await state.setCodexConnection(false) }
+            await state.stop()
+        }
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+
+        func install(_ catalogID: String) async throws -> LocalModel {
+            let entry = try XCTUnwrap(state.recommended.first { $0.id == catalogID })
+            // Keep verified fixtures in the explicit test directory so a retry can reuse them.
+            if let existing = ModelDiscovery.scan(models).first(where: { model in
+                guard let config = entry.files.first(where: { $0.name == "config.json" }) else { return false }
+                return (try? ArtifactDigest.verifies(config, at: model.file.appending(path: config.name))) == true
+            }) {
+                state.addModels([existing.file])
+                return try XCTUnwrap(state.models.first { $0.referenceKey == existing.referenceKey })
+            }
+            state.install(entry)
+            XCTAssertEqual(state.downloadingID, entry.id)
+            while state.downloadingID != nil { try await Task.sleep(for: .milliseconds(250)) }
+            if case .failed(let message) = state.downloads[entry.id] { throw LoopError(message) }
+            let installed = try XCTUnwrap(state.models.first { $0.catalogID == entry.id })
+            XCTAssertEqual(installed.kind, .vision)
+            XCTAssertTrue(installed.isAvailable)
+            XCTAssertTrue(installed.isManaged)
+            print("Downloaded \(entry.repository) through Lit Loop")
+            return installed
+        }
+
+        func start(_ model: LocalModel) async throws -> (URL, String) {
+            await state.startInstalledModel(model)
+            while state.phase == .starting { try await Task.sleep(for: .milliseconds(50)) }
+            XCTAssertEqual(state.phase, .running, state.notice ?? "")
+            XCTAssertEqual(state.runtimeStatus, "Available on demand")
+            let connection = try XCTUnwrap(state.clientConnectionText).components(separatedBy: "\n")
+            return (try XCTUnwrap(URL(string: String(connection[0].dropFirst("Endpoint: ".count)))),
+                    String(connection[2].dropFirst("Authorization: ".count)))
+        }
+
+        func send(_ body: Data, to connection: (URL, String), authenticated: Bool = true) async throws -> (Int, Data) {
+            var request = URLRequest(url: connection.0.appending(path: "responses"), timeoutInterval: 600)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            if authenticated { request.setValue(connection.1, forHTTPHeaderField: "Authorization") }
+            request.httpBody = body
+            let (data, response) = try await session.data(for: request)
+            return (try XCTUnwrap(response as? HTTPURLResponse).statusCode, data)
+        }
+
+        func answer(_ body: Data, to connection: (URL, String)) async throws -> String {
+            let (status, data) = try await send(body, to: connection)
+            guard status == 200 else { throw LoopError("HTTP \(status) \(String(decoding: data, as: UTF8.self))") }
+            let reply = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let output = try XCTUnwrap(reply["output"] as? [[String: Any]])
+            let content = try XCTUnwrap(output.first?["content"] as? [[String: Any]])
+            return try XCTUnwrap(content.first?["text"] as? String)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        let llama = try await install(CatalogModel.llamaVisionID)
+        let connection = try await start(llama)
+        let bicycle = try doodleBody(model: llama.alias, bicycle: true)
+        let (denied, _) = try await send(bicycle, to: connection, authenticated: false)
+        XCTAssertEqual(denied, 401)
+        XCTAssertEqual(state.runtimeStatus, "Available on demand")
+        let first = try await answer(bicycle, to: connection)
+        print("Llama bicycle image reply: \(first)")
+        XCTAssertTrue(first.lowercased().hasPrefix("bicycle"), first)
+        XCTAssertEqual(state.runtimeStatus, "Loaded")
+        let control = try await answer(doodleBody(model: llama.alias, bicycle: false), to: connection)
+        print("Llama blank image reply: \(control)")
+        XCTAssertFalse(control.lowercased().hasPrefix("bicycle"), control)
+
+        // Confirm the actual five-minute application setting and the same HTTP listener.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(320))
+        while state.runtimeStatus == "Loaded", ContinuousClock.now < deadline { try await Task.sleep(for: .seconds(1)) }
+        XCTAssertEqual(state.runtimeStatus, "Available on demand")
+        let second = try await answer(bicycle, to: connection)
+        print("Llama reply after idle reload: \(second)")
+        XCTAssertTrue(second.lowercased().hasPrefix("bicycle"), second)
+        XCTAssertEqual(state.runtimeStatus, "Loaded")
+        await state.stop()
+
+        let qwen = try await install("qwen25-vl-3b-mlx")
+        let qwenConnection = try await start(qwen)
+        for number in ["27", "64"] {
+            let reply = try await answer(imageBody(number: number, model: qwen.alias), to: qwenConnection)
+            print("Qwen \(number) image reply: \(reply)")
+            XCTAssertEqual(reply, number)
+        }
+        await state.stop()
+
+        if let codex {
+            try FileManager.default.createDirectory(at: codexHome, withIntermediateDirectories: true)
+            try Data().write(to: codexHome.appending(path: "config.toml"))
+            try Data(#"{"OPENAI_API_KEY":"fixture-only"}"#.utf8).write(to: codexHome.appending(path: "auth.json"))
+            try CodexIntegration.writeCatalog(alias: "cloud", name: "Cloud", context: 4096, to: codexHome.appending(path: "models_cache.json"))
+            await state.setCodexConnection(true)
+            XCTAssertTrue(state.linked, state.notice ?? "")
+            XCTAssertEqual(state.codexStatus(for: llama), "Available on demand")
+            let rpc = try CodexRPC(executable: codex, home: codexHome)
+            defer { rpc.close() }
+            XCTAssertTrue(try rpc.modelIDs().contains(llama.alias))
+            XCTAssertTrue(try rpc.modelIDs().contains(qwen.alias))
+            print("Codex picker lists both vision models")
+            await state.setCodexConnection(false)
+        }
+    }
+
+    private func doodleBody(model: String, bicycle: Bool) throws -> Data {
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 400, height: 400, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        canvas.setFillColor(gray: 1, alpha: 1)
+        canvas.fill(CGRect(x: 0, y: 0, width: 400, height: 400))
+        if bicycle {
+            canvas.setStrokeColor(gray: 0.08, alpha: 1)
+            canvas.setLineWidth(5)
+            canvas.setLineCap(.round)
+            canvas.setLineJoin(.round)
+            canvas.strokeEllipse(in: CGRect(x: 45, y: 130, width: 100, height: 100))
+            canvas.strokeEllipse(in: CGRect(x: 254, y: 130, width: 100, height: 100))
+            canvas.addLines(between: [CGPoint(x: 95, y: 180), CGPoint(x: 150, y: 256), CGPoint(x: 185, y: 180),
+                                      CGPoint(x: 95, y: 180)])
+            canvas.addLines(between: [CGPoint(x: 150, y: 256), CGPoint(x: 264, y: 248), CGPoint(x: 185, y: 180)])
+            canvas.addLines(between: [CGPoint(x: 304, y: 180), CGPoint(x: 253, y: 273), CGPoint(x: 268, y: 299), CGPoint(x: 283, y: 296)])
+            canvas.addLines(between: [CGPoint(x: 150, y: 256), CGPoint(x: 142, y: 275)])
+            canvas.addLines(between: [CGPoint(x: 125, y: 275), CGPoint(x: 158, y: 275)])
+            canvas.strokePath()
+        }
+        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(canvas.makeImage()))
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let item: [String: Any] = ["type": "message", "role": "user", "content": [
+            ["type": "input_image", "image_url": "data:image/png;base64," + png.base64EncodedString()],
+            ["type": "input_text", "text": "Choose one: bicycle, motorcycle, scooter, other, or unclear."]
+        ]]
+        return try JSONSerialization.data(withJSONObject: ["model": model, "input": [item], "max_output_tokens": 24])
+    }
 }

@@ -81,10 +81,17 @@ struct CatalogModel: Identifiable, Sendable {
     var size: String { ByteCountFormatter.string(fromByteCount: downloadBytes, countStyle: .file) }
 
     var repositoryURL: URL { URL(string: "https://huggingface.co")!.appending(path: repository) }
+    var modelCardURL: URL { id == Self.llamaVisionID ? repositoryURL.appending(path: "tree/" + revision) : repositoryURL }
     var researchLicenseURL: URL? {
         guard id == "qwen25-vl-3b-mlx" else { return nil }
         return URL(string: "https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct/blob/main/LICENSE")
     }
+
+    static let llamaVisionID = "llama32-vision-11b-mlx"
+    static let llamaVisionLicenseURL = URL(string: "https://www.llama.com/llama3_2/license/")!
+    static let llamaVisionMinimumMemory: UInt64 = 16 << 30
+
+    var requiresManagedVisionRuntime: Bool { id == Self.llamaVisionID }
 
     func artifact(for file: File) -> DownloadArtifact {
         let url = repositoryURL.appending(path: "resolve")
@@ -109,6 +116,21 @@ struct CatalogModel: Identifiable, Sendable {
         .init("tokenizer.json", 7031673, "a8506e7111b80c6d8635951a02eab0f4e1a8e4e5772da83846579e97b16f61bf"),
         .init("vocab.json", 2776833, "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910")
     ]
+
+    static let llamaVision = Self(id: llamaVisionID, name: "Llama 3.2 Vision 11B Instruct", categories: [.vision], variant: "4-bit",
+              purpose: "Classify and describe local images",
+              repository: "mlx-community/Llama-3.2-11B-Vision-Instruct-4bit", revision: "82f31be9840fa0d4c7e99257fe2e28b59a46df97",
+              files: [
+                  .init("config.json", 6184, "91903c927d3609aaa0b49c803c83185a35f4acab95130203b1b8eac02761b4b3"),
+                  .init("chat_template.json", 558, "7ac8a82e56f82b4fd6ccec16cb6a222b1d9434d5f8edcf09554a23dbe9f427c9"),
+                  .init("model-00001-of-00002.safetensors", 5349710085, "15c251bc77860ca2c4b61a73e86960a803e69f32b7a2ddf81f6046e9ad1e1841"),
+                  .init("model-00002-of-00002.safetensors", 657728351, "681031d989d5e62b06a1db29fcb65540760cae006062254a68c67554cfb81de8"),
+                  .init("model.safetensors.index.json", 200270, "425601b5bc80848d3b1ba93142774183be78ccd0d64fcda5091d5733a9bf5ee5"),
+                  .init("preprocessor_config.json", 477, "5c6713b0e6bd4fd45fb3048615ca5446d30053986af73c7620d4103f91eb4784"),
+                  .init("special_tokens_map.json", 454, "94e708c3f5e64acf85bbe5ad01467a1248faadb73e83b41793087ecced586e8f"),
+                  .init("tokenizer.json", 17208880, "47be6519609d58a5f29b3497045b8a2798d0d0978955ea90a893ad80e2ecdd4d"),
+                  .init("tokenizer_config.json", 55884, "76ac89cdd99a36446ea7984deeab8c82fbd82e80f4aeeb33725e747a17846e23")
+              ], estimatedAt4K: 10, estimatedAt8K: 12)
 
     static let all: [Self] = [
         .init(id: "qwen25-05b-mlx", name: "Qwen2.5 0.5B", categories: [.text], variant: "4-bit",
@@ -154,6 +176,7 @@ struct CatalogModel: Identifiable, Sendable {
                   .init("tokenizer_config.json", 7256, "2f58f4bbd7bbce15d683f525954ef3a92cd82f5e06415a9c513859bf8ab72436"),
                   .init("vocab.json", 2776833, "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910")
               ], estimatedAt4K: 5, estimatedAt8K: 6),
+        llamaVision,
         .init(id: "whisper-tiny-mlx", name: "Whisper tiny", categories: [.audio], variant: "Multilingual",
               purpose: "Transcribe a local audio file",
               repository: "openai/whisper-tiny", revision: "169d4a4341b33bc18d8881c4b69c2e104e1cc0af",
